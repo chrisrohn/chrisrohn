@@ -118,7 +118,9 @@ export const quotaLimit = () => { const q = Number(state.feed?.youtube?.daily_qu
 export const ptDay = (at = new Date()) => at.toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
 /** @param {number} units */
 export function spend(units) { if (state.quota.day !== ptDay()) state.quota = { day: ptDay(), units: 0 }; state.quota.units += units; persist(); }
-export const quotaUsed = () => (state.quota.day === ptDay() ? state.quota.units : 0);
+/** What the nightly clean-up on the server spent of the same project's quota today (site/data/cleanup.json). */
+const serverUnits = () => (state.nightly && state.nightly.mode === "live" && state.nightly.day === ptDay() ? state.nightly.units || 0 : 0);
+export const quotaUsed = () => (state.quota.day === ptDay() ? state.quota.units : 0) + serverUnits();
 export const quotaLeft = () => Math.max(0, quotaLimit() - quotaUsed());
 export const quotaText = () => `~${quotaUsed().toLocaleString()} of ${quotaLimit().toLocaleString()} YouTube API units used today by your devices (${Math.floor(quotaLeft() / 50).toLocaleString()} more saves) · resets midnight Pacific`;
 

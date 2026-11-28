@@ -1,0 +1,123 @@
+// @ts-check
+/* The nightly clean-up, as the Cleanup tab shows it: what last night's run on the server changed and why (each
+ * removal undoable), what it left for the curator to decide, and what the next nights will do.
+ *
+ * The run itself is discovery/cleanup.py (the Cleanup workflow): every year playlist read and every video checked
+ * with YouTube, each song cut to one copy of each take — the regular version over a radio edit, the audio track over
+ * the video, the original issue over a remaster, a playable upload in place of a dead one — filed in its verified
+ * year. It reports to data/cleanup.json. A decision made here ("keep as is", "right year", an undo) is a mark in
+ * settings.dupesDone, travels with the ratings file (github.js → `cleanup.holds`), and the next night honours it. */
+import { state, persist } from "./state.js";
+import { $, esc, relTime, toast } from "./dom.js";
+import { isOwner } from "./auth.js";
+import { titleFor, addToPlaylist, removePlaylistItem, knownYear } from "./youtube.js";
+import { mark } from "./dupes.js";
+
+/** @typedef {import("./types").Nightly} Nightly */
+/** @typedef {import("./types").NightlyReview} Review */
+
+const LIVE_FOR_MS = 48 * 3600e3;
+/** @type {Record<string, string>} */
+const ISSUE = {
+  "weak-year": "maybe in the wrong year", "year-after-filing": "catalogue year after you filed it", "no-playlist": "no playlist for its year",
+  "no-replacement": "will not play, nothing to replace it", "many-copies": "too many copies to remove unattended", "held-wrong-year": "marked fine, but in the wrong year",
+};
+/** @type {Record<string, string>} */
+const WHY = { deleted: "deleted", private: "private", rejected: "rejected", blocked: "blocked here", embed: "will not embed", age: "age-restricted", greyed: "greyed out" };
+
+/** @returns {Promise<Nightly | null>} */
+export async function loadNightly() {
+  if (state.nightly !== undefined) return state.nightly || null;
+  try { const r = await fetch("/data/cleanup.json", { cache: "no-cache" }); state.nightly = r.ok ? await r.json() : null; }
+  catch { state.nightly = null; }
+  return state.nightly || null;
+}
+/** The server's run writes to the playlists and ran in the last two days: the browser's evening run stands down. */
+export const nightlyLive = () => !!(state.nightly && state.nightly.mode === "live" && Date.now() - Date.parse(state.nightly.generated_at) < LIVE_FOR_MS);
+
+/** @param {string} vid */
+const thumb = vid => `<img class="cthumb" src="https://i.ytimg.com/vi/${esc(vid)}/default.jpg" alt="" loading="lazy">`;
+/** @param {string} vid @param {string} [pid] */
+const open = (vid, pid) => `<a href="https://music.youtube.com/watch?v=${esc(vid)}${pid ? `&list=${esc(pid)}` : ""}" target="_blank" rel="noopener">▶︎</a>`;
+
+export async function renderNightly() {
+  const box = $("#cl-nightly"); if (!box) return;
+  const n = await loadNightly();
+  if (!n) { box.hidden = true; return; }
+  box.hidden = false;
+  const cats = n.categories || {};
+  const done = Object.entries(n.done || {}).map(([k, v]) => `${v.toLocaleString()} ${cats[k] || k}`).join(" · ");
+  const pending = Object.entries(n.pending || {}).reduce((t, [, v]) => t + v, 0);
+  const waiting = Object.entries(n.waiting || {}).map(([k, v]) => `${v.toLocaleString()} ${k}`).join(" · ");
+  const lib = n.library || /** @type {Nightly["library"]} */ ({});
+  const head = n.mode === "live"
+    ? `Last run ${esc(relTime(new Date(n.generated_at)))}: ${done ? esc(done) : "nothing needed changing"} · ${n.writes.toLocaleString()} writes, ${n.units.toLocaleString()} YouTube units${n.failed ? ` · ${n.failed} failed` : ""}${n.stopped ? ` · stopped: ${esc(n.stopped)}` : ""}`
+    : `Not writing yet: the run needs its YouTube sign-in (SETUP.md → “Nightly clean-up”). Below is what a night would do, planned ${esc(relTime(new Date(n.generated_at)))} from the build's scan.`;
+  box.innerHTML = `<h3>Nightly clean-up</h3>
+    <p class="muted">${head}</p>
+    <p class="muted">${lib.rows ? `${lib.rows.toLocaleString()} rows · ${lib.songs.toLocaleString()} songs · ${lib.takes.toLocaleString()} takes${lib.checked ? ` · every copy checked with YouTube (${lib.unplayable.toLocaleString()} will not play here, ${lib.videos.toLocaleString()} videos)` : ""}` : ""}${n.years ? ` · ${n.years.verified.toLocaleString()} takes year-verified under the current rules (${n.years.looked_tonight.toLocaleString()} tonight)` : ""}</p>
+    <p class="muted">${pending ? `${pending.toLocaleString()} fixes for the next nights` : "Nothing left to fix"}${waiting ? ` · waiting: ${esc(waiting)}` : ""}${n.review_count ? ` · <b>${n.review_count.toLocaleString()} for you to decide</b>` : ""}</p>
+    ${n.review && n.review.length ? `<details class="cl-nightly-review" open><summary>For you to decide (${n.review_count.toLocaleString()})</summary><div class="dupes">${n.review.map(reviewHtml).join("")}</div></details>` : ""}
+    ${(n.mode === "live" ? n.recent : []).length ? `<details><summary>Recent changes (${n.recent.length.toLocaleString()}, newest first)</summary><ol class="cl-auto-list">${[...n.recent].reverse().map(changeHtml).join("")}</ol></details>` : ""}
+    ${n.plan && n.plan.length ? `<details><summary>${n.mode === "live" ? "Planned for the next nights" : "What a night would do"} (${pending.toLocaleString()})</summary><ol class="cl-auto-list">${n.plan.slice(0, 300).map(p => `<li><span class="flag">${esc(p.cat)}</span> <b>${esc(p.artist)}</b> - ${esc(p.title)}${p.take !== "original" ? ` <span class="muted">(${esc(p.take.replace(/^[a-z]+:/, ""))})</span>` : ""} <span class="muted">· ${esc(p.why.join("; "))} · ${p.ops.map(o => `${o.op === "insert" ? "add to" : "remove from"} ${esc(o.year)}`).join(", ")}</span></li>`).join("")}</ol></details>` : ""}`;
+}
+/** @param {import("./types").NightlyOp} e */
+function changeHtml(e) {
+  const undo = e.op === "delete" && isOwner() ? ` <button class="btn ghost small" type="button" data-nundo="${esc(e.playlistId || "")}|${esc(e.videoId)}|${esc(e.key || "")}|${esc(e.cat || "")}" title="add it back to ${esc(titleFor(e.year))} and keep it from now on (50 units)">undo</button>` : "";
+  return `<li>${thumb(e.videoId)} ${e.op === "insert" ? "added to" : "removed from"} <b>${esc(e.year)}</b> · <b>${esc(e.artist || "")}</b> - ${esc(e.title || "")}${e.take && e.take !== "original" ? ` (${esc(e.take.replace(/^[a-z]+:/, ""))})` : ""} ${open(e.videoId, e.playlistId)} <span class="muted">· ${esc(e.why)}${e.at ? ` · ${esc(relTime(new Date(e.at)))}` : ""}</span>${undo}</li>`;
+}
+/** @param {Review} r */
+function reviewHtml(r) {
+  const yearIssue = r.issue === "weak-year" || r.issue === "year-after-filing" || r.issue === "held-wrong-year";
+  const canMove = yearIssue && r.year && (knownYear(String(r.year)) || state.playlists[String(r.year)]) && r.copies.every(c => c.item);
+  return `<div class="dupe" data-nkey="${esc(r.key)}" data-ntake="${esc(r.take)}">
+      <div class="dupe-song"><span class="dname"><b>${esc(r.artist)}</b> - ${esc(r.title)}${r.take !== "original" ? ` <span class="muted">(${esc(r.take.replace(/^[a-z]+:/, ""))})</span>` : ""}</span> <span class="flags"><span class="flag ${yearIssue ? "versions" : "dead"}">${esc(ISSUE[r.issue] || r.issue)}</span></span></div>
+      <p class="muted">${esc(r.detail)}</p>
+      <div class="dupe-entries">${r.copies.map(c => `<span class="chip ${c.why ? "wrong" : ""}">${thumb(c.videoId)}${esc(c.year)} · ${esc(c.form === "regular" ? "" : c.form === "radio" ? "radio edit · " : "extended · ")}${c.audio ? "audio" : "video"}${c.why ? ` · ${esc(WHY[c.why] || c.why)}` : ""} ${open(c.videoId, c.playlistId)}</span>`).join("")}</div>
+      ${isOwner() ? `<div class="dupe-actions">
+        ${canMove ? `<button class="btn ghost small" type="button" data-nmove="${esc(String(r.year))}" title="add it to ${esc(titleFor(String(r.year)))} and take it out of where it is (about ${50 + 50 * r.copies.length} units)">move to ${esc(String(r.year))}</button>` : ""}
+        <button class="btn ghost small" type="button" data-nhold="${yearIssue ? "yearok" : "ok"}" title="the nightly run leaves it as it is from now on">${yearIssue ? "the year is right · keep it" : "keep as is"}</button>
+      </div>` : ""}
+    </div>`;
+}
+
+/** @param {MouseEvent} e */
+async function onClick(e) {
+  const t = /** @type {HTMLElement} */ (/** @type {HTMLElement} */ (e.target).closest("button[data-nundo], button[data-nhold], button[data-nmove]")); if (!t) return;
+  const btn = /** @type {HTMLButtonElement} */ (t);
+  if (t.dataset.nundo) {
+    const [pid, vid, key, cat] = t.dataset.nundo.split("|");
+    if (!confirm("Add this copy back to the playlist, and have the nightly run keep it from now on? (50 quota units)")) return;
+    btn.disabled = true;
+    try {
+      await addToPlaylist(pid, vid, { why: "Cleanup: undo a removal the nightly clean-up made", detail: vid });
+      // the next night must not take it out again: the song is kept as it is (a swap: the copy is kept as it is)
+      mark(...(cat === "audio" || cat === "streamable" ? [`unav:${pid}:${vid}`] : []), ...(key ? [`${key}|ok`] : []));
+      btn.textContent = "added back"; toast("Added back · the nightly run keeps it from now on");
+    } catch (err) { btn.disabled = false; toast("Could not add it back: " + /** @type {Error} */ (err).message, true); }
+    return;
+  }
+  const el = /** @type {HTMLElement} */ (t.closest("[data-nkey]")); const key = el.dataset.nkey || "";
+  const r = (state.nightly?.review || []).find(x => x.key === key && x.take === el.dataset.ntake); if (!r) return;
+  if (t.dataset.nhold) {
+    mark(`${key}|${t.dataset.nhold}`); el.remove();
+    toast(`Kept as it is · ${r.artist} - ${r.title}`, false, { label: "Undo", fn: () => { state.settings.dupesDone = (state.settings.dupesDone || []).filter(m => m !== `${key}|${t.dataset.nhold}`); persist(); renderNightly(); } });
+    return;
+  }
+  if (t.dataset.nmove) {
+    const year = t.dataset.nmove; const pid = knownYear(year) || state.playlists[year];
+    if (!confirm(`Move “${r.artist} - ${r.title}” to ${titleFor(year)}? (about ${50 + 50 * r.copies.length} quota units)`)) return;
+    btn.disabled = true;
+    try {
+      const keep = r.copies.find(c => !c.why) || r.copies[0];
+      if (!r.copies.some(c => c.playlistId === pid && c.videoId === keep.videoId)) await addToPlaylist(pid, keep.videoId, { why: `Cleanup: move to ${titleFor(year)}, the year you confirmed`, detail: `${r.artist} - ${r.title}` });
+      for (const c of r.copies) if (c.item && c.playlistId !== pid) await removePlaylistItem(c.item, { why: `Cleanup: take the copy out of ${titleFor(c.year)} after moving it to ${titleFor(year)}`, detail: `${r.artist} - ${r.title}` });
+      el.remove(); toast(`Moved to ${year} · ${r.artist} - ${r.title}`);
+    } catch (err) { btn.disabled = false; toast("Could not move it: " + /** @type {Error} */ (err).message, true); }
+  }
+}
+
+export function wireNightly() {
+  const box = $("#cl-nightly"); if (!box) return;
+  box.addEventListener("click", onClick);
+}

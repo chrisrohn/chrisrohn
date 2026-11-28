@@ -218,6 +218,54 @@ verifying playlist contents and adding or removing tracks: **⚙ → API activit
 the browser makes as it happens (endpoint, result, quota cost, and what it was for), with Copy / Download for the
 reply; [docs/youtube-api-compliance.md](docs/youtube-api-compliance.md) has the shot list and the reply to send.
 
+## 4. Nightly clean-up (writes to the year playlists while you sleep)
+
+The **Cleanup** workflow (`.github/workflows/cleanup.yml`, `discovery/cleanup.py`) runs every night after the feed
+build. It reads every year playlist through the YouTube Data API, checks every video with YouTube (plays in the US,
+embeds on the site, not deleted / private / age-restricted), and then, song by song:
+
+- keeps **one copy of each take**: an unremixed song keeps its **regular version** — the extended mix only when there
+  is no regular one, the radio edit only when it is all there is; each remix (one remixer's, whatever its length) and
+  each live take is a take of its own, kept once by the same rule;
+- keeps the **best copy** of that take: it plays here and on the site, it is the **audio track** (a video is swapped
+  for its audio track), it is the **original issue** rather than a remaster or deluxe reissue, it is an official upload;
+- swaps a take that **will not play** for a playable upload of the *same* take (YouTube Music's counterpart, else one
+  Data API search, every candidate checked to play, embed and be within a few seconds of the original's length);
+- files it in its **verified year**: the song's *earliest* release (a single before its album; a remaster dated by
+  the original), a remix by the remix's own release. Only a **strong** verdict (a recording-level catalogue fact, or
+  two catalogues agreeing) found under the current matching rules moves a song; anything weaker, a catalogue year
+  after the day you filed the song, or a year with no playlist is listed on the Cleanup tab for you to decide.
+
+Every write is the kept copy added first, then the other copies removed by the playlist item id read that night; each
+is logged with its reasons in `data/cleanup_log.json`, the touched playlists are read again to confirm it took, and the
+Cleanup tab shows the night's changes (each removal has **undo**), the questions, and the plan for the next nights.
+"Looks fine", "the year is right" and "keep the video" on the tab travel with your ratings and are honoured.
+
+Without the three secrets below the job writes nothing and publishes the plan of what a night would do.
+
+1. In the Google Cloud console project the site already uses (§3), **APIs & Services → Credentials → Create
+   credentials → OAuth client ID**, type **TVs and Limited Input devices**, name it "Nightly clean-up". Note its
+   client id and client secret.
+2. **OAuth consent screen → Publish app** (to *In production*). A *Testing* app's refresh tokens expire after 7 days,
+   and the nightly run would stop signing in a week later. The app is unverified, which is fine for your own account:
+   Google shows a warning screen once, which you click through.
+3. On any computer with this repository and Python:
+
+   ```bash
+   YT_CLIENT_ID=… YT_CLIENT_SECRET=… python -m discovery cleanup --auth
+   ```
+
+   It prints a code: open google.com/device, enter it, and sign in as the account (or brand channel) that **owns the
+   year playlists**. It then prints the refresh token.
+4. GitHub → the repository → **Settings → Secrets and variables → Actions**: add `YT_CLIENT_ID`, `YT_CLIENT_SECRET`
+   and `YT_REFRESH_TOKEN`.
+5. **Actions → Cleanup → Run workflow** with *Plan only* ticked to see the plan on the Cleanup tab, then again without
+   it. From then on it runs by itself after every feed build (and at 22:23 Pacific as a fallback), once per quota day.
+
+Tuning lives under `cleanup:` in `discovery/config.yaml` (the night's unit budget — 40,000 of the project's 60,000 by
+default, the search budget, how long the year lookups may take, the per-song removal limit). The site counts what the
+night spent against the day's quota.
+
 ## Public vs. curator
 
 chrisrohn.com is public: anyone can browse, filter by source, play tracks and see **Picks** (the newest tracks in

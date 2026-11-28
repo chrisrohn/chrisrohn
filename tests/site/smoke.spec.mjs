@@ -674,7 +674,7 @@ test("Cleanup: a song's copies can be looked up, played in place, kept, removed 
   const P = feed.youtube.playlists;
   // one song, three copies: the audio track filed twice in y1 and once in y0, and the official video in y1 — verified as y0
   const report = { version: 2, checked_at: new Date().toISOString(), count: 1, kinds: { "same-video": 1, "cross-year": 1, "same-song": 1 }, duplicates: [{
-    key: "song1", artist: "Roosevelt", title: "Lovers", kind: "same-video", kinds: ["same-video", "cross-year", "same-song"], years: [y1, y0], count: 4, uploads: 2, editions: ["original"], verified_year: Number(y0), verified_source: "MusicBrainz recording",
+    key: "song1", artist: "Roosevelt", title: "Lovers", kind: "same-video", kinds: ["same-video", "cross-year", "same-song"], years: [y1, y0], count: 4, uploads: 2, editions: ["original"], verified_year: Number(y0), verified_source: "MusicBrainz recording", verified_strength: "strong", verified_current: true,
     entries: [{ year: y1, playlistId: P[y1], videoId: "audioA", position: 10, title: "Lovers", edition: "original", label: "", album: "Roosevelt", duration: 241, videoType: "MUSIC_VIDEO_TYPE_ATV" },
       { year: y1, playlistId: P[y1], videoId: "audioA", position: 40, title: "Lovers", edition: "original", label: "" },
       { year: y1, playlistId: P[y1], videoId: "videoB", position: 41, title: "Lovers (Official Video)", edition: "original", label: "Official Video", videoType: "MUSIC_VIDEO_TYPE_OMV" },
@@ -714,7 +714,7 @@ test("Cleanup: a song's copies can be looked up, played in place, kept, removed 
   const song = page.locator('#cl-dupes .dupe[data-key="song1"]');
   await expect(song).toBeVisible();
   await expect(song.locator(".flag")).toHaveText(["extra copy", "two years", "several uploads"]);
-  await expect(song.locator("span.verified")).toContainText(`verified ${y0}`);
+  await expect(song.locator("span.verified")).toContainText(`earliest release ${y0} ✓`);
   await expect(song.locator(".drow")).toHaveCount(3);              // the two y1 rows of audioA fold into one ×2 row
   const a1 = song.locator(`.drow[data-vid=audioA][data-year="${y1}"]`), b1 = song.locator(`.drow[data-vid=videoB]`), a0 = song.locator(`.drow[data-vid=audioA][data-year="${y0}"]`);
   await expect(a1).toHaveClass(/wrong/); await expect(a0).not.toHaveClass(/wrong/);   // the catalogues say y0
@@ -810,7 +810,7 @@ test("Cleanup: an extra copy YouTube does not hold is confirmed against the whol
   await ctx.close();
 });
 
-test("Cleanup: auto-clean spends what the Feed leaves of the day's quota — free fixes first, best copy kept, recommended swaps taken — and leaves the rest for another day", async ({ browser }) => {
+test("Cleanup: auto-clean spends what the Feed leaves of the day's quota — best copy of each take kept, two takes left alone, recommended swaps taken — and leaves the rest for another day", async ({ browser }) => {
   const feed = await fetch("http://127.0.0.1:8765/data/feed.json").then(r => r.json());
   const ys = Object.keys(feed.youtube.playlists).sort().reverse(); const ya = ys[1], yb = ys[2];
   test.skip(!yb, "the committed feed pins fewer than three year playlists");
@@ -819,7 +819,7 @@ test("Cleanup: auto-clean spends what the Feed leaves of the day's quota — fre
   const report = { version: 2, checked_at: new Date().toISOString(), count: 4, kinds: { "same-video": 1, "cross-year": 1, versions: 1, "same-song": 1 }, duplicates: [
     { key: "songX", artist: "Jungle", title: "Busy Earnin'", kind: "same-video", kinds: ["same-video"], years: [ya], count: 2, uploads: 1, editions: ["original"], entries: [e(ya, "vidE", 5, "Busy Earnin'"), e(ya, "vidE", 9, "Busy Earnin'")] },
     { key: "songZ", artist: "Röyksopp", title: "Running to the Sea", kind: "versions", kinds: ["versions"], years: [ya, yb], count: 2, uploads: 2, editions: ["original", "remix"], entries: [e(ya, "vidO", 3, "Running to the Sea"), e(yb, "vidR", 7, "Running to the Sea (Seth Troxler Remix)", { edition: "remix", label: "Seth Troxler Remix" })] },
-    { key: "songY", artist: "Phoenix", title: "Lisztomania", kind: "cross-year", kinds: ["cross-year"], years: [ya, yb], count: 2, uploads: 1, editions: ["original"], verified_year: Number(yb), verified_source: "MusicBrainz recording", entries: [e(ya, "vidC", 11, "Lisztomania"), e(yb, "vidC", 2, "Lisztomania")] },
+    { key: "songY", artist: "Phoenix", title: "Lisztomania", kind: "cross-year", kinds: ["cross-year"], years: [ya, yb], count: 2, uploads: 1, editions: ["original"], verified_year: Number(yb), verified_source: "MusicBrainz recording", verified_strength: "strong", verified_current: true, entries: [e(ya, "vidC", 11, "Lisztomania"), e(yb, "vidC", 2, "Lisztomania")] },
     { key: "songW", artist: "Roosevelt", title: "Lovers", kind: "same-song", kinds: ["same-song"], years: [ya], count: 2, uploads: 2, editions: ["original"], entries: [e(ya, "vidA", 20, "Lovers"), e(ya, "vidV", 21, "Lovers (Official Video)", { label: "Official Video", videoType: "MUSIC_VIDEO_TYPE_OMV" })] }] };
   const unavailable = { rows: [
     { year: yb, playlistId: P[yb], videoId: "vidQ", position: 4, artist: "Caribou", title: "Home", why: "video", pending: false, alt: { videoId: "audQ", title: "Home", videoType: "MUSIC_VIDEO_TYPE_ATV" } },
@@ -861,24 +861,26 @@ test("Cleanup: auto-clean spends what the Feed leaves of the day's quota — fre
   // the safe fixes are on, the destructive ones off; the plan is costed against what is left after the Feed's reserve
   await expect(page.locator('#cl-auto input[data-opt="dupes"]')).toBeChecked();
   await expect(page.locator('#cl-auto input[data-opt="dead"]')).not.toBeChecked();
-  await expect(page.locator("#cl-auto-est")).toContainText("6 fixes");
+  await expect(page.locator("#cl-auto-est")).toContainText("5 fixes");   // the original and its remix are two takes: nothing to fix, nothing to mark
   // what the plan leaves out says why: the dead track with no replacement waits for the opt-in removal
   await expect(page.locator("#cl-auto-est")).toContainText("Not in the plan: 1 dead tracks with no replacement");
-  await expect(page.locator("#cl-auto-go")).toHaveText("Use what's left today: 5 of 6 fixes");
+  await expect(page.locator("#cl-auto-go")).toHaveText("Use what's left today: 4 of 5 fixes");
   await page.click("#cl-auto-preview");
-  await expect(page.locator("#cl-auto-plan")).toContainText("1 marked fine");
+  await expect(page.locator("#cl-auto-plan")).toContainText("1 extra copies trimmed");
+  await expect(page.locator("#cl-auto-plan")).not.toContainText("Röyksopp");
   await expect(page.locator("#cl-auto-plan li.later")).toContainText("Tame Impala - Borderline");
   await page.click("#cl-auto-go");
   await expect(page.locator("#cl-auto-status")).toContainText("left for another day", { timeout: 15_000 });
-  await expect(page.locator("#cl-auto-status")).toContainText("1 marked fine (only editions left) · 1 extra copies trimmed · 1 videos swapped for the audio track · 2 songs cut to one copy");
+  await expect(page.locator("#cl-auto-status")).toContainText("1 extra copies trimmed · 1 videos swapped for the audio track · 2 songs cut to one copy of each take");
   // the second copy of vidE, the copy of vidC outside its verified year, the video beside the audio track and the swapped video go; nothing else
   expect(calls.filter(c => c.method === "DELETE").map(c => c.params.id).sort()).toEqual(["PLI-c1", "PLI-e2", "PLI-q", "PLI-v"]);
   expect(calls.filter(c => c.method === "POST").map(c => `${c.body.snippet.playlistId}|${c.body.snippet.resourceId.videoId}`).sort()).toEqual([`${P[yb]}|audQ`]);
   expect(calls.filter(c => c.path === "/youtube/v3/videos")).toHaveLength(1);   // every copy looked up in one request
   const done = JSON.parse(await page.evaluate(() => localStorage.getItem("id:settings") || "{}"));
-  expect(done.dupesDone).toEqual(expect.arrayContaining(["songZ|ok", `songX|${P[ya]}|vidE|one`, `songY|${P[ya]}|vidC|gone`, `unav:${P[yb]}:vidQ`, `songW|${P[ya]}|vidV|gone`]));
+  expect(done.dupesDone).not.toContain("songZ|ok");   // never marked fine behind the curator's back: a wrong year found later still shows
+  expect(done.dupesDone).toEqual(expect.arrayContaining([`songX|${P[ya]}|vidE|one`, `songY|${P[ya]}|vidC|gone`, `unav:${P[yb]}:vidQ`, `songW|${P[ya]}|vidV|gone`]));
   expect(done.dupesDone).not.toContain(`unav:${P[ya]}:vidD`);
-  expect(done.autoClean.last).toMatchObject({ done: 5, failed: 0, left: 1, stopped: "quota" });
+  expect(done.autoClean.last).toMatchObject({ done: 4, failed: 0, left: 1, stopped: "quota" });
   // what is left is the one swap tomorrow's quota pays for
   await expect(page.locator("#cl-auto-go")).toHaveText("Use what's left today: 0 of 1 fixes");
   await expect(page.locator("#cl-auto-go")).toBeDisabled();
@@ -1042,9 +1044,11 @@ test("Cleanup: playlist rows filed as the video list their audio track and a swa
   await expect(page.locator("#cl-dupe-bulk")).toHaveText("swap all 1 in 2024 for the audio track…");
   // keeping the video costs nothing, drops the row from the list and the pill, and can be undone
   await page.selectOption("#cl-dupe-yr", "");
+  // once the report is read the pill counts the songs still to deal with (songs with several takes, each kept once, are not)
+  const before = Number(await page.locator("#count-cleanup").textContent());
   await second.locator('button[data-act="keepvideo"]').click();
   await expect(page.locator("#cl-dupes .dupe.unav.video")).toHaveCount(1);
-  await expect(page.locator("#count-cleanup")).toHaveText(String((feed.youtube.duplicates_count || 0) + 2));
+  await expect(page.locator("#count-cleanup")).toHaveText(String(before - 1));
   expect(errors).toEqual([]);
   await ctx.close();
 });
@@ -1814,6 +1818,59 @@ test("background play: a pause the browser makes while the page is hidden is ans
   await fire(2);
   await setVisibility("visible");
   expect(await plays()).toBe(6);
+  expect(errors).toEqual([]);
+  await ctx.close();
+});
+
+test("Cleanup: the nightly clean-up's report — last night's changes undoable, its questions answered, its spend counted in the day's quota", async ({ browser }) => {
+  const feed = await fetch("http://127.0.0.1:8765/data/feed.json").then(r => r.json());
+  const y = Object.keys(feed.youtube.playlists).sort().reverse()[1]; const pid = feed.youtube.playlists[y];
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
+  const nightly = { version: 1, generated_at: new Date().toISOString(), day, mode: "live", units: 1234, budget: 40000,
+    library: { rows: 100, songs: 90, takes: 95, checked: 100, unplayable: 3, videos: 4 }, years: { looked_tonight: 12, verified: 60 },
+    done: { dupes: 1 }, writes: 1, failed: 0, stopped: "", pending: { moves: 2 }, waiting: { "year re-check under the current rules": 5 },
+    categories: { dupes: "songs cut to one copy of each take", moves: "songs moved to their verified year" },
+    changes: [], recent: [{ at: new Date().toISOString(), op: "delete", playlistId: pid, year: y, videoId: "radioE", item: "PLI-r", key: "songR", artist: "Roosevelt", title: "Lovers", take: "original", cat: "dupes", why: "the radio edit: the regular version stays" }],
+    review: [{ key: "songT", artist: "Z", title: "Tune", take: "original", issue: "weak-year", detail: "MusicBrainz search says 2020, but nothing corroborates it: check before moving", year: 2020,
+      copies: [{ year: y, playlistId: pid, videoId: "tuneA", item: "PLI-t", title: "Tune", take: "", form: "regular", audio: true, why: null, seconds: 200 }] }],
+    review_count: 1, plan: [{ key: "songM", artist: "A", title: "B", take: "original", cat: "moves", units: 100, why: ["filed in 2019: the earliest release of the song (MusicBrainz recording, strong)"], ops: [{ op: "insert", year: "2019", videoId: "m1", why: "" }, { op: "delete", year: y, videoId: "m1", why: "" }], keep: {} }] };
+  const ctx = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1280, height: 900 } });
+  await ctx.addInitScript(([hash]) => {
+    localStorage.setItem("id:auth", JSON.stringify({ email: "curator@example.com", name: "Curator", hash }));
+    localStorage.setItem("id:settings", JSON.stringify({ introDismissed: true, installDismissedAt: Date.now(), deck: false }));
+    sessionStorage.setItem("id:token", JSON.stringify({ access_token: "test-token", expires_at: Date.now() + 3600e3 }));
+  }, [feed.google.curator_hashes[0]]);
+  const page = await ctx.newPage();
+  const errors = []; page.on("pageerror", e => errors.push("pageerror: " + e.message)); page.on("console", m => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push("console: " + m.text()); });
+  page.on("dialog", d => d.accept());
+  await page.route("https://accounts.google.com/gsi/client", r => r.fulfill({ contentType: "application/javascript", body: "window.google = { accounts: { oauth2: { initTokenClient() { return { requestAccessToken() {} }; } } } };" }));
+  await page.route("**/data/cleanup.json", r => r.fulfill({ json: nightly }));
+  const calls = [];
+  await page.route("https://www.googleapis.com/**", async route => {
+    const req = route.request(); const u = new URL(req.url()); calls.push({ method: req.method(), path: u.pathname, body: req.postData() });
+    if (u.pathname.startsWith("/drive/") || u.pathname.startsWith("/upload/")) return route.fulfill({ json: { files: [], id: "drive-1" } });
+    if (u.pathname === "/youtube/v3/playlistItems" && req.method() === "POST") return route.fulfill({ json: { id: "PLI-back" } });
+    return route.fulfill({ status: 404, json: { error: { message: "unexpected " + u.pathname } } });
+  });
+  await page.goto("/index.html?view=cleanup");
+  await expect(page.locator("#meta")).not.toHaveText(/loading feed/, { timeout: 15_000 });
+  const box = page.locator("#cl-nightly");
+  await expect(box).toBeVisible();
+  await expect(box).toContainText("1 songs cut to one copy of each take · 1 writes, 1,234 YouTube units");
+  await expect(box).toContainText("2 fixes for the next nights · waiting: 5 year re-check under the current rules · 1 for you to decide");
+  await expect(page.locator("#cl-quota")).toContainText("~1,234 of");   // the server's spend counts against the same project's quota
+  // a question: the year is right as filed — remembered as a hold the next night honours
+  const q = box.locator('[data-nkey="songT"]');
+  await expect(q).toContainText("maybe in the wrong year");
+  await q.locator("button[data-nhold]").click();
+  await expect(q).toHaveCount(0);
+  // undo a removal: added back, and kept from now on
+  await box.locator("summary", { hasText: "Recent changes" }).click();
+  await box.locator("button[data-nundo]").click();
+  await expect(box.locator("button[data-nundo]")).toHaveText("added back");
+  const add = calls.find(c => c.method === "POST"); expect(JSON.parse(add.body).snippet).toMatchObject({ playlistId: pid, resourceId: { videoId: "radioE" } });
+  const marks = JSON.parse(await page.evaluate(() => localStorage.getItem("id:settings") || "{}")).dupesDone;
+  expect(marks).toEqual(expect.arrayContaining(["songT|yearok", "songR|ok"]));
   expect(errors).toEqual([]);
   await ctx.close();
 });

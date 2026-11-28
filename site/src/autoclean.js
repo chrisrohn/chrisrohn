@@ -1,10 +1,13 @@
 // @ts-check
-/* Auto-clean: the Cleanup tab's backlog worked through with the YouTube quota the Feed leaves over.
+/* Auto-clean: the Cleanup tab's backlog worked through with the YouTube quota the Feed leaves over — the same rules
+ * as the nightly clean-up on the server (discovery/cleanup.py), for doing it now from the browser.
  *
- * One plan covers everything the tab can fix: extra copies trimmed, each song cut to its best copy (the playable
- * audio track in the verified year, else the earliest), videos swapped for their audio track, dead tracks swapped
- * for a streamable upload, songs left only with editions (original + remix) marked fine, and — when asked — songs
- * moved to their verified year, editions collapsed to the original, dead tracks without a replacement removed.
+ * One plan covers everything the tab can fix: each take of each song cut to one copy (an unremixed song keeps its
+ * regular version, the extended mix only without one, the radio edit only when it is all there is; each remix the
+ * same way; the copy that stays plays here and on the site, is the audio track, the original issue rather than a
+ * remaster), videos swapped for their audio track, dead tracks swapped for a streamable upload, songs moved to their
+ * verified year (only on a strong verdict found under the current matching rules), and — when asked — dead tracks
+ * without a replacement removed. Different takes (two remixes, a live take) are never a problem: each stays once.
  * The plan runs best value first and stops when only the reserve kept back for the Feed is left; it is worked out
  * afresh from the reports and the synced marks every time, so the next run (tomorrow, or the evening run) picks up
  * exactly where this one stopped. It runs while the site is open: the YouTube sign-in lives in the browser. */
@@ -12,45 +15,57 @@ import { state, persist, quotaLeft, quotaLimit, ptDay } from "./state.js";
 import { $, $$, esc, toast } from "./dom.js";
 import { isOwner, tokenValid } from "./auth.js";
 import { titleFor, videoDetails } from "./youtube.js";
-import { YEAR_FREE, kindsOf, EDITION_NAME } from "./editions.js";
+import { FORM_RANK, EDITION_NAME } from "./editions.js";
 import { audit, auditDrop } from "./audit.js";
-import { READ, WRITE, EDITION_RANK, cleanupHooks, capMarks, loadReports, viewOf, unavailableRows, unavOpen, unavKey, isVideoRow, mark, removeRow, moveRow, swapTrack, readingOf, freshReading, moveYears, renderDupes, renderLive } from "./dupes.js";
+import { READ, WRITE, cleanupHooks, capMarks, loadReports, viewOf, verifiedFor, trusted, marked, unavailableRows, unavOpen, unavKey, isVideoRow, removeRow, moveRow, swapTrack, readingOf, freshReading, moveYears, renderDupes, renderLive, mark } from "./dupes.js";
+import { nightlyLive } from "./nightly.js";
 
 /** @typedef {import("./types").Dupe} Dupe */
 /** @typedef {import("./types").Unavailable} Unavailable */
 /** @typedef {import("./types").AutoCleanOpts} Opts */
 /** @typedef {import("./types").AutoClean} Config */
 /** @typedef {import("./dupes.js").Row} Row */
-/** @typedef {{ kind: "dismiss" | "trim" | "remove" | "move" | "swap" | "drop", d?: Dupe, r?: Row, u?: Unavailable, year?: string, use?: string, pid: string, cost: number }} Op */
+/** @typedef {{ kind: "trim" | "remove" | "move" | "swap" | "drop", d?: Dupe, r?: Row, u?: Unavailable, year?: string, use?: string, pid: string, cost: number }} Op */
 /** @typedef {{ cat: Cat, label: string, ops: Op[], cost: number, key?: string }} Job */
-/** @typedef {"dismiss" | "extra" | "audio" | "streamable" | "dupes" | "versions" | "moves" | "dead"} Cat */
+/** @typedef {"extra" | "audio" | "streamable" | "dupes" | "moves" | "dead"} Cat */
 
 /** What each kind of fix is called, in the order a run takes them: free first, then the safest and the most fixes per
  * unit (a removal is 51, a swap 102), so a short day still clears the most from the list. */
 /** @type {Record<Cat, string>} */
-const CAT = { dismiss: "marked fine (only editions left)", extra: "extra copies trimmed", audio: "videos swapped for the audio track", dupes: "songs cut to one copy", streamable: "dead tracks swapped for a streamable upload", versions: "songs cut to one edition", moves: "songs moved to their verified year", dead: "dead tracks removed" };
+const CAT = { extra: "extra copies trimmed", audio: "videos swapped for the audio track", dupes: "songs cut to one copy of each take", streamable: "dead tracks swapped for a streamable upload", moves: "songs moved to their verified year", dead: "dead tracks removed" };
 const ORDER = /** @type {Cat[]} */ (Object.keys(CAT));
 /** @type {Opts} */
-const DEFAULT_OPTS = { lookup: true, extra: true, dupes: true, audio: true, streamable: true, versionsOk: true, moves: false, versions: false, dead: false };
+const DEFAULT_OPTS = { lookup: true, extra: true, dupes: true, audio: true, streamable: true, moves: true, dead: false };
 /** @returns {Config} */
 export function config() {
   const c = state.settings.autoClean;
-  if (c && c.opts) { c.opts = { ...DEFAULT_OPTS, ...c.opts }; return c; }
+  if (c && c.opts) {
+    // retired options: "mark songs with only editions as fine" (different takes are no problem now, nothing to mark)
+    // and "keep one edition" (each remix is kept once); moving to the verified year is on, now that only a trusted year moves
+    const o = /** @type {any} */ (c.opts); if ("versionsOk" in o || "versions" in o) { delete o.versionsOk; delete o.versions; o.moves = true; }
+    c.opts = { ...DEFAULT_OPTS, ...c.opts }; return c;
+  }
   state.settings.autoClean = { opts: { ...DEFAULT_OPTS }, reserve: 500, evening: false, at: "22:00" };
   return state.settings.autoClean;
 }
 
 // ------------------------------------------------------------------ the plan
-/** @param {Set<string>} dead @param {Row} r */
-function isDead(dead, r) { const i = state.videoInfo[r.videoId]; return !r.avail || !!(i && (i.blocked || i.missing)) || dead.has(`${r.pid}|${r.videoId}`); }
-/** The copy that stays: one that plays here, in the verified year when the catalogues know it, the audio track over
- * the video, the earliest year, then the copy filed first. With `byEdition` the original edition comes before all of that.
- * @param {Dupe} d @param {Row[]} rows @param {Set<string>} dead @param {boolean} byEdition */
-export function keeperOf(d, rows, dead, byEdition) {
-  const vy = d.verified_year ? String(d.verified_year) : "";
+/** Will not play here or on the site: greyed out, deleted, blocked, embedding off, age-restricted, or found dead by the audit.
+ * @param {Set<string>} dead @param {Row} r */
+function isDead(dead, r) { const i = state.videoInfo[r.videoId]; return !r.avail || !!(i && (i.blocked || i.missing || i.rejected || i.age || i.embeddable === false)) || dead.has(`${r.pid}|${r.videoId}`); }
+const REISSUE = /re-?master|re-?issue|anniversary|deluxe|expanded|legacy edition|collector/i;
+/** What makes one copy of a take better than another, whatever year it is in (lowest first): plays here, the regular
+ * length, the audio track, the original issue rather than a remaster (discovery/cleanup.py quality, the same order).
+ * @param {Set<string>} dead @param {Row} r */
+function quality(dead, r) { const i = state.videoInfo[r.videoId]; return [isDead(dead, r) ? 1 : 0, FORM_RANK[r.form] ?? 3, r.videoType === "MUSIC_VIDEO_TYPE_ATV" || (i && i.topic) ? 0 : 1, REISSUE.test(`${r.title} ${r.album || ""} ${i ? i.title : ""}`) ? 1 : 0]; }
+/** @param {number[]} a @param {number[]} b */
+const cmp = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+/** The copy of a take that stays: the best copy, then the one in the trusted verified year, the earliest year, the one filed first.
+ * @param {Dupe} d @param {Row[]} rows @param {Set<string>} dead */
+export function keeperOf(d, rows, dead) {
   /** @param {Row} r */
-  const score = r => { const i = state.videoInfo[r.videoId]; return [isDead(dead, r) ? 1 : 0, byEdition ? EDITION_RANK[r.edition] ?? 9 : 0, vy && !YEAR_FREE.has(r.edition) && r.year !== vy ? 1 : 0, r.videoType === "MUSIC_VIDEO_TYPE_ATV" || (i && i.topic) ? 0 : 1, Number(r.year) || 9999, r.positions.length ? Math.min(...r.positions) : 1e9]; };
-  return rows.map(r => ({ r, s: score(r) })).sort((a, b) => { for (let i = 0; i < a.s.length; i++) if (a.s[i] !== b.s[i]) return a.s[i] - b.s[i]; return a.r.videoId.localeCompare(b.r.videoId); })[0].r;
+  const score = r => { const v = verifiedFor(d, r); return [...quality(dead, r), trusted(v) && r.year !== /** @type {{year: string}} */ (v).year ? 1 : 0, Number(r.year) || 9999, r.positions.length ? Math.min(...r.positions) : 1e9]; };
+  return rows.map(r => ({ r, s: score(r) })).sort((a, b) => cmp(a.s, b.s) || a.r.videoId.localeCompare(b.r.videoId))[0].r;
 }
 /** What one song needs, as ops run in order. @param {Dupe} d @param {Opts} o @param {Set<string>} dead @param {string} scope a year, or "" for all @returns {Job | null} */
 function planSong(d, o, dead, scope) {
@@ -62,25 +77,27 @@ function planSong(d, o, dead, scope) {
   /** @type {Map<Row, string>} */ const moved = new Map();
   /** @param {Row} r */
   const inScope = r => !scope || r.year === scope;
+  // one group per take: the original (with its radio edit and extended mix), each remix, each live take…
   /** @type {Map<string, Row[]>} */ const groups = new Map();
-  for (const r of rows) { const k = o.versions ? "all" : r.edition; groups.set(k, [...(groups.get(k) || []), r]); }
-  const vy = d.verified_year ? String(d.verified_year) : "";
-  let cat = /** @type {Cat} */ ("dismiss");
+  for (const r of rows) groups.set(r.variation, [...(groups.get(r.variation) || []), r]);
+  const held = !d.live && v.dismissed;   // "looks fine": every copy stays; only a trusted wrong year still moves
+  let cat = /** @type {Cat | ""} */ ("");
   for (const g of groups.values()) {
-    const k = keeperOf(d, g, dead, o.versions);
-    if (o.dupes || o.versions) for (const r of g) if (r !== k && inScope(r)) { ops.push({ kind: "remove", d, r, pid: r.pid, cost: READ + WRITE * r.copies }); removed.add(r); if (cat !== "versions") cat = r.edition !== k.edition ? "versions" : "dupes"; }
-    if (o.extra) for (const r of g) if (!removed.has(r) && r.copies > 1 && inScope(r)) { ops.push({ kind: "trim", d, r, pid: r.pid, cost: READ + WRITE * (r.copies - 1) }); trimmed.add(r); if (cat === "dismiss") cat = "extra"; }
+    const k = keeperOf(d, g, dead);
+    const ver = verifiedFor(d, k); const vy = trusted(ver) ? /** @type {{year: string}} */ (ver).year : "";
+    if (o.dupes && !held) for (const r of g) {
+      if (r === k || !inScope(r)) continue;
+      // as good a copy in another year, with no trusted year to choose by: which year is right waits for the verdict
+      if (!vy && r.year !== k.year && cmp(quality(dead, r), quality(dead, k)) <= 0) continue;
+      ops.push({ kind: "remove", d, r, pid: r.pid, cost: READ + WRITE * r.copies }); removed.add(r); if (!cat || cat === "extra") cat = "dupes";
+    }
+    if (o.extra && !held) for (const r of g) if (!removed.has(r) && r.copies > 1 && inScope(r)) { ops.push({ kind: "trim", d, r, pid: r.pid, cost: READ + WRITE * (r.copies - 1) }); trimmed.add(r); if (!cat) cat = "extra"; }
     const left = g.filter(r => !removed.has(r));
-    if (o.moves && vy && left.length === 1 && left[0] === k && !YEAR_FREE.has(k.edition) && k.year !== vy && inScope(k) && moveYears().includes(vy)) {
-      ops.push({ kind: "move", d, r: k, year: vy, pid: k.pid, cost: READ + WRITE + READ + WRITE * (trimmed.has(k) ? 1 : k.copies) }); moved.set(k, vy); if (cat === "dismiss" || cat === "extra") cat = "moves";
+    if (o.moves && vy && left.length === 1 && left[0] === k && k.year !== vy && inScope(k) && moveYears().includes(vy) && !marked(`${d.key}|yearok`)) {
+      ops.push({ kind: "move", d, r: k, year: vy, pid: k.pid, cost: READ + WRITE + READ + WRITE * (trimmed.has(k) ? 1 : k.copies) }); moved.set(k, vy); if (!cat || cat === "extra") cat = "moves";
     }
   }
-  if (o.versionsOk && !d.live) {
-    const rest = rows.filter(r => !removed.has(r)).map(r => ({ ...r, copies: trimmed.has(r) ? 1 : r.copies, year: moved.get(r) || r.year, playlistId: moved.has(r) ? `y${moved.get(r)}` : r.pid }));
-    const k = kindsOf(rest);
-    if (k.length === 1 && k[0] === "versions") ops.push({ kind: "dismiss", d, pid: "", cost: 0 });
-  }
-  if (!ops.length) return null;
+  if (!ops.length || !cat) return null;
   return { cat, label: `${d.artist} - ${d.title}`, ops, cost: ops.reduce((n, op) => n + op.cost, 0), key: d.key };
 }
 /** Every job for the songs and tracks in scope, best value first. @param {Opts} o @param {string} scope @param {Dupe[]} [songs] the live scan's songs instead of the report */
@@ -156,7 +173,6 @@ const pagesOf = year => { const n = state.catalog?.years?.[year]?.playlist || au
 async function doOp(op) {
   const d = /** @type {Dupe} */ (op.d), r = /** @type {Row} */ (op.r);
   switch (op.kind) {
-    case "dismiss": mark(`${d.key}|ok`); return;
     case "trim": await removeRow(d, r, true, `Auto-clean: remove the extra copy of a song added twice to “${titleFor(r.year)}” (one copy stays)`); return;
     case "remove": await removeRow(d, r, false, `Auto-clean: remove a duplicate copy from “${titleFor(r.year)}” (the best copy of the song stays)`); break;
     case "move": await moveRow(d, r, /** @type {string} */ (op.year)); return;
@@ -187,7 +203,7 @@ export async function runAutoClean(how = {}) {
 async function runHere({ auto = false, live = false }) {
   if (run.on) return;
   if (!isOwner()) { toast("Auto-clean edits the Indie Discotheque playlists: sign in as the curator first", true); return; }
-  const c = config(); const o = live ? { ...c.opts, versionsOk: false, audio: false, streamable: false, dead: false, lookup: false } : c.opts;
+  const c = config(); const o = live ? { ...c.opts, audio: false, streamable: false, dead: false, lookup: false } : c.opts;
   const scope = live ? "" : $("#cl-dupe-yr")?.value || "";
   Object.assign(run, { on: true, stop: false, done: 0, failed: 0, total: 0, startLeft: quotaLeft() }); run.cats = {};
   ui();
@@ -256,7 +272,8 @@ export function eveningDue(now = new Date()) {
   return ptDay(t) === ptDay(now);
 }
 function eveningCheck() {
-  if (run.on || !isOwner() || !state.online || !eveningDue()) return;
+  // the server's nightly clean-up does this every night with no tab open: the browser's evening run stands down
+  if (run.on || !isOwner() || !state.online || !eveningDue() || nightlyLive()) return;
   const c = config();
   if (!tokenValid()) {
     // the sign-in has lapsed and a fresh one needs a tap: ask once a day
@@ -315,6 +332,7 @@ function estimate() {
       : `Nothing for these settings${scope ? ` in ${scope}` : ""}: the list is clean, or only needs the fixes that are switched off.`;
     const out = leftOut(c.opts, scope, jobs);
     if (out.length) est.textContent += ` · Not in the plan: ${out.join(" · ")}.`;
+    if (nightlyLive()) est.textContent += " · The nightly clean-up on the server does all of this every night by itself; this is for doing it now.";
     const last = c.last; const l = $("#cl-auto-last");
     if (l) l.textContent = last ? `Last run ${new Date(last.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}: ${last.done.toLocaleString()} fixed${last.failed ? `, ${last.failed} failed` : ""}, ${last.units.toLocaleString()} units` : "";
     if (!$("#cl-auto-plan")?.hidden) preview(jobs, budget);
@@ -326,7 +344,7 @@ function preview(jobs, budget) {
   const by = tally(jobs); let units = 0;
   const today = new Set(); for (const j of jobs) { if (units + j.cost > budget) continue; units += j.cost; today.add(j); }
   /** @param {Op} op */
-  const line = op => op.kind === "dismiss" ? "mark fine" : op.kind === "trim" ? `trim ×${op.r?.copies} in ${op.r?.year}` : op.kind === "remove" ? `remove ${op.r?.year} ${EDITION_NAME[op.r?.edition || ""] || ""}${op.r?.videoType === "MUSIC_VIDEO_TYPE_ATV" ? " audio" : ""}` : op.kind === "move" ? `move ${op.r?.year} → ${op.year}` : op.kind === "swap" ? `swap in ${op.u?.year}` : `remove dead copy in ${op.u?.year}`;
+  const line = op => op.kind === "trim" ? `trim ×${op.r?.copies} in ${op.r?.year}` : op.kind === "remove" ? `remove ${op.r?.year} ${EDITION_NAME[op.r?.edition || ""] || ""}${op.r?.videoType === "MUSIC_VIDEO_TYPE_ATV" ? " audio" : ""}` : op.kind === "move" ? `move ${op.r?.year} → ${op.year}` : op.kind === "swap" ? `swap in ${op.u?.year}` : `remove dead copy in ${op.u?.year}`;
   box.innerHTML = `<ul class="cl-auto-tally">${ORDER.filter(k => by[k]).map(k => `<li><b>${(by[k]?.n || 0).toLocaleString()}</b> ${esc(CAT[k])} <span class="muted">≈${(by[k]?.units || 0).toLocaleString()} units</span></li>`).join("")}</ul>`
     + `<ol class="cl-auto-list">${jobs.slice(0, 150).map(j => `<li class="${today.has(j) ? "" : "later"}"><span class="flag">${esc(j.cat)}</span> ${esc(j.label)} <span class="muted">${esc(j.ops.map(line).join(", "))}${j.cost ? ` · ${j.cost} units` : " · free"}${today.has(j) ? "" : " · another day"}</span></li>`).join("")}</ol>`
     + (jobs.length > 150 ? `<p class="muted">…and ${(jobs.length - 150).toLocaleString()} more.</p>` : "");
@@ -362,7 +380,7 @@ export function wireAutoClean() {
   $("#cl-auto-stop").addEventListener("click", stopAutoClean);
   $("#cl-auto-preview").addEventListener("click", () => { const p = $("#cl-auto-plan"); p.hidden = !p.hidden; $("#cl-auto-preview").textContent = p.hidden ? "Preview the plan" : "Hide the plan"; estimate(); });
   $("#cl-live-auto").addEventListener("click", () => {
-    if (!confirm(`Clean ${titleFor(state.liveYear || "")} as scanned: one copy of each song stays (extra copies trimmed${config().opts.versions ? ", one edition kept" : ""}). Up to ${Math.max(0, quotaLeft() - config().reserve).toLocaleString()} units.`)) return;
+    if (!confirm(`Clean ${titleFor(state.liveYear || "")} as scanned: one copy of each take stays (the regular version over its radio edit, each remix once, extra copies trimmed). Up to ${Math.max(0, quotaLeft() - config().reserve).toLocaleString()} units.`)) return;
     runAutoClean({ live: true });
   });
   cleanupHooks.onRender = () => { resetNote(); estimate(); };

@@ -41,6 +41,10 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(learn, "RATINGS_PATH", tmp_path / "data" / "ratings.json")   # never the curator's real ratings (and audit findings)
     import discovery.videos as videos
     monkeypatch.setattr(videos, "RATINGS_PATH", tmp_path / "data" / "ratings.json")
+    # the Cleanup reports: never the real ones, whichever test imported the module first
+    import discovery.unavailable as unavailable
+    monkeypatch.setattr(unavailable, "REPORT", tmp_path / "site" / "data" / "unavailable.json")
+    monkeypatch.setattr(unavailable, "CACHE", tmp_path / "data" / "cache" / "counterparts.json")
     util.ensure_dirs()
     yield tmp_path
 
@@ -605,7 +609,7 @@ def test_duplicates_get_verified_years_and_their_own_file(monkeypatch):
     from discovery.util import item_key, write_json
 
     # one cross-year duplicate already verified for the feed (cache hit, free), one needing a lookup
-    write_json(years.YEAR_CACHE, {item_key("Roosevelt", "Lovers"): {"v": 2, "found": {"musicbrainz": 2016, "deezer": 2016}}})
+    write_json(years.YEAR_CACHE, {item_key("Roosevelt", "Lovers"): {"v": 2, "m": 2, "found": {"musicbrainz": 2016, "deezer": 2016}}})
     dups = [
         {"key": item_key("Roosevelt", "Lovers"), "artist": "Roosevelt", "title": "Lovers", "kind": "cross-year", "years": ["2017", "2016"], "count": 2, "entries": []},
         {"key": item_key("Bag Raiders", "Shooting Stars"), "artist": "Bag Raiders", "title": "Shooting Stars", "kind": "cross-year", "years": ["2010", "2009"], "count": 2, "entries": []},
@@ -1845,8 +1849,8 @@ def test_counterpart_misses_are_retried_and_old_audio_answers_asked_again(monkey
     today = date.today()
     old = (today - timedelta(days=45)).isoformat()
     util.write_json(unavailable.CACHE, {
-        "deadOld": {"seen": old, "at": old, "alt": None, "v": 1},                                           # a miss past the retry: asked again
-        "deadNew": {"seen": today.isoformat(), "at": today.isoformat(), "alt": None, "v": 1},               # a fresh miss: left alone
+        "deadOld": {"seen": old, "at": old, "alt": None, "v": 1, "r": 2},                                           # a miss past the retry: asked again
+        "deadNew": {"seen": today.isoformat(), "at": today.isoformat(), "alt": None, "v": 1, "r": 2},               # a fresh miss: left alone
         "deadHit": {"seen": old, "alt": {"videoId": "hit-atv", "videoType": "MUSIC_VIDEO_TYPE_ATV"}, "v": 1},   # a hit: never asked again
         "audio:vidV": {"seen": old, "alt": None, "v": 1},                                                   # the old rules' miss: asked again
     })

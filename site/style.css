@@ -628,6 +628,9 @@ body.deck-videos.filters-open .filters.videos { display: none; }   /* the deck's
 .cl-help { margin: 2px 0 4px; }
 .cl-auto { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; padding: 12px 14px; border: 1px solid var(--rule); background: var(--card); }
 .cl-auto h3 { margin: 0; }
+.cl-nightly details > summary { cursor: pointer; font-weight: 600; }
+.cl-nightly .cl-auto-list img.cthumb { vertical-align: middle; }
+.dupe .verified.weak { opacity: .75; font-style: italic; }
 .cl-auto-opts { display: grid; gap: 4px; }
 .cl-auto-opts label { display: block; padding-left: 26px; text-indent: -26px; }
 .cl-auto-opts input { margin: 0 8px 0 0; vertical-align: -2px; }

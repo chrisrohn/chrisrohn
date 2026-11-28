@@ -24,7 +24,7 @@ export const audit = () => { if (!state.audit) state.audit = /** @type {Audit} *
 function save() { LS.set("id:audit", audit()); }
 export const region = () => (state.feed?.youtube && state.feed.youtube.region) || "US";
 /** @type {Record<string, string>} */
-export const WHY = { deleted: "deleted video", private: "private video", blocked: "blocked here", rejected: "upload rejected", dead: "not playable", video: "the video, not the audio track" };
+export const WHY = { deleted: "deleted video", private: "private video", blocked: "blocked here", rejected: "upload rejected", dead: "not playable", video: "the video, not the audio track", embed: "will not play on the site (embedding off)", age: "age-restricted (will not play on the site)" };
 
 /** Every playable-here failure found so far, newest year first. @returns {AuditRow[]} */
 export function auditRows() { return Object.values(audit().years).flatMap(y => y.dead).sort((a, b) => b.year.localeCompare(a.year) || (a.position - b.position)); }
@@ -64,7 +64,8 @@ export async function auditYear(year, progress = () => {}) {
   /** @type {AuditRow[]} */ const dead = [];
   for (const r of rows) {
     const i = info[r.videoId]; if (!i) continue;
-    const why = i.missing ? (r.hint || "deleted") : i.blocked ? "blocked" : i.rejected ? "rejected" : "";
+    // the site's player is an embed: a video that will not embed, or asks for a signed-in adult, does not play here either
+    const why = i.missing ? (r.hint || "deleted") : i.blocked ? "blocked" : i.rejected ? "rejected" : i.age ? "age" : i.embeddable === false ? "embed" : "";
     if (!why) continue;
     // a deleted video has no name left on YouTube: the site's own records may still know it
     const known = i.missing ? knownTrack(r.videoId) : null;

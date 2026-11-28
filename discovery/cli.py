@@ -6,6 +6,8 @@
   catalog           the infill catalog for earlier years: Last.fm history → site/data/catalog.json
   concerts          upcoming shows near Detroit by the artists played in the last year → site/data/concerts.json
   videos            the video side of every song the year playlists hold, for the Video tab → site/data/videos.json
+  cleanup           the nightly clean-up of the year playlists (one copy of each take, playable, in its verified year)
+                    → site/data/cleanup.json; writes only with YT_CLIENT_ID/YT_CLIENT_SECRET/YT_REFRESH_TOKEN set
   seed-everynoise   scrape frozen Everynoise genre pages into data/seeds_everynoise.json
 """
 from __future__ import annotations
@@ -28,6 +30,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("catalog", help="build the infill catalog (site/data/catalog.json) from Last.fm history")
     sub.add_parser("concerts", help="build the concert list (site/data/concerts.json): shows near Detroit by the artists played in the last year")
     sub.add_parser("videos", help="build the Video tab's list (site/data/videos.json): the official videos of the songs the year playlists hold")
+    clean = sub.add_parser("cleanup", help="the nightly clean-up of the year playlists (site/data/cleanup.json)")
+    clean.add_argument("--plan", action="store_true", help="plan only: write nothing to YouTube, publish what a night would do")
+    clean.add_argument("--force", action="store_true", help="run even if tonight's run already happened (Pacific quota day)")
+    clean.add_argument("--auth", action="store_true", help="one-time sign-in: print the refresh token for the YT_REFRESH_TOKEN secret")
     sub.add_parser("seed-everynoise", help="scrape frozen Everynoise genre pages into data/seeds_everynoise.json")
     return p
 
@@ -71,6 +77,17 @@ def main(argv: list[str] | None = None) -> int:
         from .videos import build_videos
 
         build_videos(cfg)
+        return 0
+    if cmd == "cleanup":
+        import os
+
+        from .cleanup import authorize, run
+
+        if args.auth:
+            authorize(os.environ.get("YT_CLIENT_ID", "").strip() or input("OAuth client id: ").strip(),
+                      os.environ.get("YT_CLIENT_SECRET", "").strip() or input("OAuth client secret: ").strip())
+            return 0
+        run(cfg, force=args.force, plan_only=args.plan)
         return 0
     if cmd == "daily":
         from .build import build_feed

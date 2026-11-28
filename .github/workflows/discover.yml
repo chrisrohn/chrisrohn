@@ -1,7 +1,8 @@
 name: Discover
 
 # Builds the Chris Rohn's New Music feed and publishes the site.
-# Nothing in this workflow writes to your YouTube Music playlists: only a thumb pressed on the site does that.
+# Nothing in this workflow writes to your YouTube Music playlists: a thumb pressed on the site does, and the Cleanup
+# workflow that runs straight after this one (cleanup.yml, only with its own YouTube sign-in secrets).
 
 on:
   # GitHub runs scheduled workflows on a best-effort queue and routinely holds one back for hours at busy times —

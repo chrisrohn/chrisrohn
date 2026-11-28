@@ -91,21 +91,36 @@ export interface Replacement extends VideoInfo { videoId: string }
 /** One playlist row of a duplicated song, as the build's playlist scan saw it (title, edition, album, length, audio or video). */
 export interface DupeEntry {
   year: string; playlistId: string; videoId: string; position: number;
-  title?: string; edition?: string; label?: string; album?: string | null; duration?: number | null; videoType?: string | null; avail?: boolean;
+  title?: string; edition?: string; label?: string; variation?: string; album?: string | null; duration?: number | null; videoType?: string | null; avail?: boolean;
   itemIds?: string[];   // live scan only: the playlistItem ids, so a removal needs no lookup
 }
 /** One song the year playlists hold more than once (data/duplicates.json, version 2), with every copy listed. */
 export interface Dupe {
   key: string; artist: string; title: string; kind: string; kinds?: string[]; years: string[]; count: number; uploads?: number; editions?: string[];
   entries: DupeEntry[]; verified_year?: number; verified_source?: string;
+  verified_strength?: string;    // "strong": a recording-level catalogue fact or two catalogues agreeing (discovery/years.py year_strength)
+  verified_current?: boolean;    // found under the current matching rules (a remix never borrows the original's year)
+  variation_years?: Record<string, { year: number; strength: string; current: boolean }>;   // each remix / live take dated as itself
   videoId?: string;   // version 1 reports: one item per video
   live?: boolean;     // built by the tab's own scan of a playlist, not by the daily build
 }
 /** What the tab knows about a video from a videos.list lookup (1 unit for up to 50 ids). */
-export interface VideoInfo { title: string; channel: string; topic: boolean; seconds: number | null; views: number | null; published: string | null; blocked: boolean; embeddable: boolean; rejected?: boolean; missing?: boolean }
+export interface VideoInfo { title: string; channel: string; topic: boolean; seconds: number | null; views: number | null; published: string | null; blocked: boolean; embeddable: boolean; rejected?: boolean; missing?: boolean; age?: boolean }
 
 /** What auto-clean fixes (the Cleanup tab's Auto-clean panel). */
-export interface AutoCleanOpts { lookup: boolean; extra: boolean; dupes: boolean; audio: boolean; streamable: boolean; versionsOk: boolean; moves: boolean; versions: boolean; dead: boolean }
+export interface AutoCleanOpts { lookup: boolean; extra: boolean; dupes: boolean; audio: boolean; streamable: boolean; moves: boolean; dead: boolean }
+/** The nightly clean-up's report (site/data/cleanup.json, discovery/cleanup.py). */
+export interface NightlyOp { op: string; year: string; videoId: string; why: string; playlistId?: string; item?: string | null; at?: string; key?: string; artist?: string; title?: string; take?: string; cat?: string }
+export interface NightlyCopy { year: string; playlistId: string; videoId: string; item: string | null; title: string; take: string; form: string; audio: boolean; why: string | null; seconds: number | null }
+export interface NightlyReview { key: string; artist: string; title: string; take: string; issue: string; detail: string; copies: NightlyCopy[]; year?: number }
+export interface Nightly {
+  version: number; generated_at: string; day: string; mode: "live" | "plan"; units: number; budget: number;
+  library: { rows: number; songs: number; takes: number; checked: number; unplayable: number; videos: number };
+  years: { looked_tonight: number; verified: number };
+  done: Record<string, number>; writes: number; failed: number; stopped: string; pending: Record<string, number>; waiting: Record<string, number>;
+  categories: Record<string, string>; changes: NightlyOp[]; recent: NightlyOp[]; review: NightlyReview[]; review_count: number;
+  plan: { key: string; artist: string; title: string; take: string; cat: string; units: number; why: string[]; ops: NightlyOp[]; keep: NightlyCopy }[];
+}
 /** Auto-clean's settings on this device: the fixes, the quota kept back for the Feed, the evening run and the last run. */
 export interface AutoClean {
   opts: AutoCleanOpts; reserve: number; evening: boolean; at: string; lastDay?: string; promptDay?: string;
@@ -135,6 +150,7 @@ export interface State {
   ghTimer: any; ghRetry: any; ghBusy: Promise<boolean> | null; ghAt: number; ghDirty: boolean; ghFails: number;
   ghErr: string | null; ghSaid: { msg: string; at: number } | null;
   ghSha: { sha: string; updatedAt: string; count: number } | null;   // the blob this browser last committed, so an unchanged sitting is recognised without downloading it
+  nightly?: Nightly | null;     // the nightly clean-up's report (undefined until read)
   _years: number[]; dupes: Dupe[] | null; dupePage: number; dupeQT: any;
   videoInfo: Record<string, VideoInfo>;   // videos.list lookups made by the Cleanup tab this session
   liveDupes: Dupe[] | null; liveYear: string | null;   // the tab's own scan of one year playlist

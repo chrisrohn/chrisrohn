@@ -57,6 +57,7 @@ def edition_of(title: str | None) -> dict:
     tab shows it, and the row still counts as the original."""
     t = re.sub(r"\s+", " ", str(title or "")).strip()
     labels: list[str] = []
+    matched: list[str] = []      # the chunks that named an edition: what tells one remix (or live take) from another
     featuring: list[str] = []
     edition = "original"
     for _ in range(5):
@@ -82,6 +83,8 @@ def edition_of(title: str | None) -> dict:
         # a bracketed note that names no edition is a subtitle ("Bloodletting (The Vampire Song)"): shown, not judged
         if kind is not None and _RANK[kind] > _RANK[edition]:
             edition = kind
+        if kind is not None:
+            matched.insert(0, chunk)
         labels.insert(0, _label(chunk))
         t = t[: m.start()].rstrip()
     # a featured credit that sits inside the title with no bracket
@@ -89,13 +92,93 @@ def edition_of(title: str | None) -> dict:
     if m:
         featuring[0:0] = [x.strip() for x in re.split(r"\s*(?:,|&|\band\b)\s*", m.group("who")) if x.strip()]
         t = t[: m.start()].rstrip()
-    return {"core": t.strip(" -–—") or str(title or "").strip(), "edition": edition, "label": " · ".join(labels), "featuring": featuring}
+    return {"core": t.strip(" -–—") or str(title or "").strip(), "edition": edition, "label": " · ".join(labels), "featuring": featuring,
+            "variant": _variant(edition, matched), "form": _form(matched), "take": " · ".join(_label(m) for m in matched)}
+
+
+# words that say how long a take is, not whose it is: "X Remix", "X Extended Mix" and "X Remix (Radio Edit)" are one remix
+_FORM_WORDS = re.compile(r"\b(?:radio\s+(?:edit|mix|version)|single\s+(?:edit|version|mix)|short\s+(?:edit|version)|album\s+edit|clean\s+edit|"
+                         r"extended(?:\s+(?:mix|version|edit|club(?:\s+mix)?|play|remix))?|club\s+(?:mix|version|edit)|full\s+length(?:\s+version)?|"
+                         r"long\s+version|12\s*(?:inch)?\s+(?:mix|version)|remix(?:ed)?|rmx|mix|version)\b", re.I)
+_RADIO_FORM = re.compile(r"\b(?:radio\s+(?:edit|mix|version)|single\s+(?:edit|version|mix)|short\s+(?:edit|version)|(?:7\s*(?:inch|\")?\s+(?:edit|version|mix))|album\s+edit|clean\s+edit)\b|^edit(?:ed)?(?:\s+version)?$", re.I)
+_EXTENDED_FORM = re.compile(r"\b(?:extended|club\s+(?:mix|version|edit)|full\s+length|long\s+version|12\s*(?:inch|\")?\s+(?:mix|version|edit))\b|^dub(?:\s+(?:mix|version))?$", re.I)
+# within one variation the regular take stays, then the extended one, the radio edit only when it is all there is
+FORM_RANK = {"regular": 0, "extended": 1, "radio": 2}
+
+
+def _form(matched: list[str]) -> str:
+    if any(_RADIO_FORM.search(m) for m in matched):
+        return "radio"
+    if any(_EXTENDED_FORM.search(m) for m in matched):
+        return "extended"
+    return "regular"
+
+
+def _variant(edition: str, matched: list[str]) -> str:
+    """Which take of the song a row is, as a key: the copies of one variation are kept to one.
+
+    An unremixed song is one variation whatever its length: the original, its radio edit and its extended mix are
+    the same take, and the regular one is kept (form_of: the extended mix next, the radio edit only when it is the
+    only one). A remix, a live take, an acoustic or instrumental version, a demo is told apart by whose it is ("remix:
+    fred falke" is not "remix:villa"), its length words dropped ("X Remix", "X Extended Mix" and "X Remix (Radio
+    Edit)" are one remix). Anything finer is kept apart: splitting too coarsely would delete a remix."""
+    if edition in ("original", "radio", "extended"):
+        return "original"
+    text = " ".join(norm(m) for m in matched)
+    words = " ".join(_FORM_WORDS.sub(" ", text).split()) if edition == "remix" else text.strip()
+    return f"{edition}:{words}" if words else edition
+
+
+def variation_of(title: str | None) -> str:
+    """The variation key of a playlist row's title (see _variant)."""
+    return edition_of(title)["variant"]
+
+
+def form_of(title: str | None) -> str:
+    """How long a take this row is within its variation: "regular", "extended" or "radio" (see FORM_RANK)."""
+    return edition_of(title)["form"]
+
+
+# editions a release year is shared with: the radio edit and the extended mix come out with the original single
+YEAR_FAMILY = frozenset({"original", "radio", "extended"})
+
+
+def _compact(s: str | None) -> str:
+    """norm() with the spaces gone too: "Let's Go Surfing" = "Lets Go Surfing", "Red Light" = "Redlight", "N.A.S.A." = "NASA"."""
+    return "".join(norm(s).split())
+
+
+def same_recording(candidate: str | None, ours: str | None) -> bool:
+    """Whether a catalogue's title names the same recording as ours: the same song (core title) and the same take.
+
+    The original, its radio edit and its extended mix are one release for dating purposes; a remix, a live take or an
+    acoustic version is its own recording and only matches the same one ("Song (Fred Falke Remix)" never matches
+    "Song", and "Song" never matches "Song (Live at X)"). This replaced a prefix match that let a remix borrow the
+    original's year."""
+    c, o = edition_of(candidate), edition_of(ours)
+    if not _compact(c["core"]) or _compact(c["core"]) != _compact(o["core"]):
+        return False
+    return c["variant"] == o["variant"]
 
 
 EDITIONS = ("original", "radio", "extended", "remix", "live", "acoustic", "instrumental", "demo")
 
 
+# the separators a credit really uses (never "and", "with" or "x": "Belle and Sebastian" stays whole)
+_CREDIT_SPLIT = re.compile(r"\s*(?:,|&|\+|/|\bvs\.?(?=\s))\s*", re.I)
+
+
+def primary_artist(artist: str | None) -> str:
+    """The first credited act, as a key: "Aili & Orson" = "Aili", "Glen Check (글렌체크)" = "Glen Check",
+    "Julian Sanza Feat.Future Feelings" = "Julian Sanza"."""
+    a = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*", " ", str(artist or ""))
+    a = re.sub(r"\s+(?:feat|ft)(?:\.\s*|\s+).+$|\s+featuring\s+.+$", "", a, flags=re.I).strip()
+    first = next((p for p in _CREDIT_SPLIT.split(a) if p.strip()), a)
+    return "".join(norm(first).split()) or "".join(norm(artist).split())
+
+
 def song_key(artist: str | None, title: str | None) -> tuple[str, str]:
-    """The (artist, core title) pair that makes two playlist rows the same song, whatever their edition."""
-    a = re.sub(r"\s+(?:feat\.?|ft\.?|featuring)\s+.+$", "", str(artist or ""), flags=re.I)
-    return norm(a), norm(edition_of(title)["core"])
+    """The (artist, core title) pair that makes two playlist rows the same song, whatever their edition: the first
+    credited act (a duet's second name, a bracketed native spelling and a "feat." credit do not split a song) and the
+    core title with spaces and punctuation gone (2026-11-28: 34 songs were held twice under two spellings)."""
+    return primary_artist(artist), _compact(edition_of(title)["core"])

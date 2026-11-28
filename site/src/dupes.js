@@ -13,7 +13,7 @@ import { $, $$, esc, relTime, toast, toastBusy } from "./dom.js";
 import { schedulePush } from "./sync.js";
 import { isOwner } from "./auth.js";
 import { yt, titleFor, knownYear, playlistItemsFor, removePlaylistItem, addToPlaylist, videoDetails } from "./youtube.js";
-import { editionOf, songKey, kindsOf, KIND, KIND_LONG, KIND_ORDER, YEAR_FREE, EDITION_NAME } from "./editions.js";
+import { editionOf, songKey, kindsOf, KIND, KIND_LONG, KIND_ORDER, EDITION_NAME, FORM_NAME } from "./editions.js";
 import { stopPlayer, playerActive } from "./player.js";
 import { auditRows, auditYear, auditAll, auditDrop, auditCost, renderAudit, findReplacements, creditOf, region, WHY } from "./audit.js";
 
@@ -22,8 +22,8 @@ import { auditRows, auditYear, auditAll, auditDrop, auditCost, renderAudit, find
 /** @typedef {import("./types").Unavailable} Unavailable */
 /** One copy of a song as the tab shows it: every playlist row holding this video in this playlist, folded together.
  * @typedef {{ pid: string, year: string, videoId: string, edition: string, label: string, title: string, copies: number, positions: number[],
- *   album?: string | null, duration?: number | null, videoType?: string | null, avail: boolean, itemIds?: string[], added?: boolean }} Row */
-/** @typedef {{ rows: Row[], kinds: string[], dismissed: boolean, open: boolean }} View */
+ *   variation: string, form: string, album?: string | null, duration?: number | null, videoType?: string | null, avail: boolean, itemIds?: string[], added?: boolean }} Row */
+/** @typedef {{ rows: Row[], kinds: string[], dismissed: boolean, open: boolean, wrong: boolean }} View */
 
 const PAGE = 60;
 export const READ = 1, WRITE = 50;
@@ -72,6 +72,8 @@ function index() {
 }
 /** @param {string} m */
 const has = m => index().set.has(m);
+/** Whether a mark (dupesDone) is set on any device of this account. @param {string} m */
+export const marked = has;
 /** @param {string[]} ms */
 export function mark(...ms) { const cur = marks(); const have = new Set(cur); const add = ms.filter(m => !have.has(m)); if (!add.length) return; state.settings.dupesDone = capMarks([...cur, ...add]); persist(); schedulePush(); }
 /** Keep the marks under the cap without forgetting a song still on the list: marks for songs and rows the current
@@ -118,8 +120,9 @@ export function rowsOf(d) {
     const k = `${e.playlistId}|${e.videoId}`;
     let r = m.get(k);
     if (!r) {
-      const ed = e.edition ? { edition: e.edition, label: e.label || "" } : editionOf(e.title || d.title);
-      r = { pid: e.playlistId, year: String(e.year), videoId: e.videoId, edition: ed.edition, label: ed.label, title: e.title || d.title, copies: 0, positions: [], album: e.album, duration: e.duration, videoType: e.videoType, avail: e.avail !== false, itemIds: e.itemIds ? [] : undefined };
+      const full = editionOf(e.title || d.title);
+      const ed = e.edition ? { edition: e.edition, label: e.label || "" } : full;
+      r = { pid: e.playlistId, year: String(e.year), videoId: e.videoId, edition: ed.edition, label: ed.label, variation: e.variation || full.variant, form: full.form, title: e.title || d.title, copies: 0, positions: [], album: e.album, duration: e.duration, videoType: e.videoType, avail: e.avail !== false, itemIds: e.itemIds ? [] : undefined };
       m.set(k, r);
     }
     r.copies++; if (e.position != null && e.position >= 0) r.positions.push(e.position); if (e.itemIds && r.itemIds) r.itemIds.push(...e.itemIds);
@@ -133,17 +136,33 @@ export function rowsOf(d) {
   for (const a of (d.live ? [] : index().added.get(d.key) || [])) {
     if (rows.some(r => r.pid === a.pid && r.videoId === a.vid) || has(`${d.key}|${a.pid}|${a.vid}|gone`)) continue;   // moved in, then removed again
     const src = [...m.values()].find(r => r.videoId === a.vid);
-    rows.push({ edition: "original", label: "", title: d.title, album: null, duration: null, videoType: null, ...(src || {}), pid: a.pid, year: a.year, videoId: a.vid, copies: 1, positions: [], avail: true, added: true });
+    rows.push({ edition: "original", label: "", variation: "original", form: "regular", title: d.title, album: null, duration: null, videoType: null, ...(src || {}), pid: a.pid, year: a.year, videoId: a.vid, copies: 1, positions: [], avail: true, added: true });
   }
   rows.sort((a, b) => b.year.localeCompare(a.year) || (EDITION_RANK[a.edition] ?? 9) - (EDITION_RANK[b.edition] ?? 9) || a.videoId.localeCompare(b.videoId));
   return rows;
 }
-/** @param {Dupe} d @returns {View} */
-export function viewOf(d) { const rows = rowsOf(d); const kinds = kindsOf(rows); const dismissed = !d.live && has(`${d.key}|ok`); return { rows, kinds, dismissed, open: !dismissed && kinds.length > 0 }; }
-/** A copy filed in a year the catalogues say is not the song's — remixes, live takes and the like have their own year. @param {Dupe} d @param {Row} r */
-export const wrongYear = (d, r) => !!d.verified_year && !YEAR_FREE.has(r.edition) && r.year !== String(d.verified_year);
-/** Every year-bound copy sits in the wrong year: the song wants moving, not trimming. @param {Dupe} d @param {Row[]} rows */
-const misfiled = (d, rows) => !!d.verified_year && rows.some(r => !YEAR_FREE.has(r.edition)) && rows.filter(r => !YEAR_FREE.has(r.edition)).every(r => wrongYear(d, r));
+/** The verified year of a copy's take: the song's earliest release for the original (its radio edit, its extended
+ * mix), the remix's (live take's…) own release for a take of its own — never the original's year for a remix.
+ * @param {Dupe} d @param {Row} r @returns {{ year: string, strength: string, current: boolean, source: string } | null} */
+export function verifiedFor(d, r) {
+  if (r.variation && r.variation !== "original") { const v = d.variation_years && d.variation_years[r.variation]; return v ? { year: String(v.year), strength: v.strength, current: v.current, source: "its own release" } : null; }
+  return d.verified_year ? { year: String(d.verified_year), strength: d.verified_strength || "weak", current: !!d.verified_current, source: d.verified_source || "" } : null;
+}
+/** A verdict good enough to move a song unattended: strong, and found under the current matching rules. @param {ReturnType<typeof verifiedFor>} v */
+export const trusted = v => !!v && v.strength === "strong" && v.current;
+/** A song's copies as they stand, the problems they add up to, and whether it is still to deal with. Different takes
+ * (two remixes, the original and a live take) are no problem: each is kept once. A song marked fine ("|ok") keeps its
+ * copies, but a copy filed outside a trusted verified year lists it again until that is fixed or marked ("|yearok").
+ * @param {Dupe} d @returns {View} */
+export function viewOf(d) {
+  const rows = rowsOf(d); const kinds = kindsOf(rows); const dismissed = !d.live && has(`${d.key}|ok`);
+  const wrong = !d.live && !has(`${d.key}|yearok`) && rows.some(r => { const v = verifiedFor(d, r); return trusted(v) && r.year !== /** @type {{year: string}} */ (v).year; });
+  return { rows, kinds, dismissed, wrong, open: (!dismissed && kinds.some(k => k !== "versions")) || wrong };
+}
+/** A copy filed in a year the catalogues say is not its take's. @param {Dupe} d @param {Row} r */
+export const wrongYear = (d, r) => { const v = verifiedFor(d, r); return !!v && r.year !== v.year; };
+/** Every copy of the original sits in the wrong year: the song wants moving, not trimming. @param {Dupe} d @param {Row[]} rows */
+const misfiled = (d, rows) => { const orig = rows.filter(r => r.variation === "original"); return !!d.verified_year && orig.length > 0 && orig.every(r => wrongYear(d, r)); };
 
 /** @type {{ dupes: Dupe[] | null, marks: string[] | null, n: number }} */
 const openCache = { dupes: null, marks: null, n: 0 };
@@ -188,7 +207,7 @@ const severity = (d, v) => v.kinds.length ? Math.min(...v.kinds.map(k => KIND_OR
 function filteredDupes() {
   const f = filters();
   let list = (state.dupes || []).map(d => ({ d, v: viewOf(d) }));
-  list = f.kind === "dismissed" ? list.filter(x => x.v.dismissed) : list.filter(x => x.v.open);
+  list = f.kind === "dismissed" ? list.filter(x => x.v.dismissed) : f.kind === "versions" ? list.filter(x => !x.v.dismissed) : list.filter(x => x.v.open);
   if (f.kind === "wrong-year") list = list.filter(x => x.v.rows.some(r => wrongYear(x.d, r)));
   else if (f.kind && f.kind !== "dismissed") list = list.filter(x => x.v.kinds.includes(f.kind));
   if (f.year) list = list.filter(x => x.v.rows.some(r => r.year === f.year));
@@ -213,7 +232,7 @@ const VTYPE = { MUSIC_VIDEO_TYPE_ATV: "audio track", MUSIC_VIDEO_TYPE_OMV: "offi
 export const moveYears = () => (state._years || []).map(String).filter(y => knownYear(y) || state.playlists[y]);
 /** @param {Row} r @param {Dupe} d */
 function rowHtml(r, d) {
-  const info = state.videoInfo[r.videoId]; const wrong = wrongYear(d, r);
+  const info = state.videoInfo[r.videoId]; const wrong = wrongYear(d, r); const ver = verifiedFor(d, r);
   const form = info ? (info.missing ? "gone from YouTube" : info.topic ? "audio track" : info.channel) : (r.videoType && VTYPE[r.videoType]) || "";
   const meta = [mmss(info ? info.seconds : r.duration), form, r.album, info ? views(info.views) : "", info && info.published ? "uploaded " + info.published.slice(0, 7) : "",
     r.positions.length ? "#" + r.positions.map(p => p + 1).join(", #") : "", r.copies > 1 ? `×${r.copies} copies` : "", !r.avail ? "✗ not streamable here" : "", info && info.blocked ? "✗ blocked here" : "", r.added ? "moved here just now" : ""].filter(Boolean);
@@ -221,14 +240,14 @@ function rowHtml(r, d) {
   return `<div class="drow ${wrong ? "wrong" : ""} ${!r.avail || (info && (info.blocked || info.missing)) ? "dead" : ""} ed-${esc(r.edition)}" data-pid="${esc(r.pid)}" data-vid="${esc(r.videoId)}" data-year="${esc(r.year)}">
       <input type="radio" class="keep" name="keep-${esc(d.key)}" aria-label="keep this copy" title="keep this copy and remove the others">
       <button class="dthumb" type="button" data-act="play" title="play this copy here" aria-label="play this copy here"><img src="https://i.ytimg.com/vi/${esc(r.videoId)}/default.jpg" alt="" loading="lazy" width="120" height="90"><span>▶︎</span></button>
-      <span class="dyear" title="${wrong ? `filed in ${esc(r.year)}, the catalogues say ${esc(d.verified_year)}` : titleFor(r.year)}">${esc(r.year)}${wrong ? " <b>≠</b>" : ""}</span>
+      <span class="dyear" title="${wrong && ver ? `filed in ${esc(r.year)}; ${r.variation === "original" ? "the song's earliest release" : "this take's own release"} is ${esc(ver.year)} (${esc(ver.strength)}${ver.current ? "" : ", to be re-checked"})` : titleFor(r.year)}">${esc(r.year)}${wrong ? (trusted(ver) ? " <b>≠</b>" : " <b>?</b>") : ""}</span>
       <span class="dwhat">
-        <span class="dwhat-1"><span class="ded">${esc(EDITION_NAME[r.edition] || r.edition)}</span>${r.label ? ` <span class="dlabel">${esc(r.label)}</span>` : ""} <span class="dtitle" title="${esc(r.title)}">${esc(info && info.title ? info.title : r.title)}</span></span>
+        <span class="dwhat-1"><span class="ded">${esc(r.variation === "original" ? FORM_NAME[/** @type {"regular"} */ (r.form)] || "regular version" : EDITION_NAME[r.edition] || r.edition)}</span>${r.label ? ` <span class="dlabel">${esc(r.label)}</span>` : ""} <span class="dtitle" title="${esc(r.title)}">${esc(info && info.title ? info.title : r.title)}</span></span>
         <span class="dmeta">${meta.map(esc).join(" · ")}</span>
       </span>
       <span class="dact">
         ${r.copies > 1 ? `<button class="btn ghost small" type="button" data-fix="extra" data-pid="${esc(r.pid)}" data-vid="${esc(r.videoId)}" data-year="${esc(r.year)}" title="remove the extra ${r.copies - 1}, one stays (${(r.copies - 1) * WRITE + READ} units)">keep one of ×${r.copies}</button>` : ""}
-        ${years.length ? `<select class="dmove" aria-label="move this copy to another year" title="move this copy to another year (${READ + WRITE + READ + WRITE * r.copies} units)"><option value="">move to…</option>${years.map(y => `<option value="${y}" ${d.verified_year && String(d.verified_year) === y ? "class=\"verified\"" : ""}>${y}${d.verified_year && String(d.verified_year) === y ? " ✓ verified" : ""}</option>`).join("")}</select>` : ""}
+        ${years.length ? `<select class="dmove" aria-label="move this copy to another year" title="move this copy to another year (${READ + WRITE + READ + WRITE * r.copies} units)"><option value="">move to…</option>${years.map(y => `<option value="${y}" ${ver && ver.year === y ? "class=\"verified\"" : ""}>${y}${ver && ver.year === y ? (trusted(ver) ? " ✓ verified" : " ? verified (weak)") : ""}</option>`).join("")}</select>` : ""}
         <a class="dopen" href="https://music.youtube.com/watch?v=${esc(r.videoId)}&list=${esc(r.pid)}" target="_blank" rel="noopener" title="open on YouTube Music">↗</a>
         <button class="x" type="button" data-fix="one" data-pid="${esc(r.pid)}" data-vid="${esc(r.videoId)}" data-year="${esc(r.year)}" title="remove this copy from ${esc(titleFor(r.year))} (${READ + WRITE * r.copies} units)">✕</button>
       </span>
@@ -244,13 +263,14 @@ function itemHtml(d, v) {
       <div class="dupe-song">
         <span class="dname"><b>${esc(d.artist)}</b> - ${esc(d.title)}</span>
         <span class="flags">${v.kinds.map(k => `<span class="flag ${k}" title="${esc(KIND_LONG[k] || k)}">${esc(KIND[k] || k)}</span>`).join("")}<span class="muted">${copies} ${copies === 1 ? "copy" : "copies"} · ${rows.length === 1 ? "one upload" : `${new Set(rows.map(r => r.videoId)).size} uploads`} · ${years.join(", ")}</span></span>
-        ${d.verified_year ? `<span class="verified" title="${esc(d.verified_source || "")}">verified ${esc(d.verified_year)}${d.verified_source ? ` · ${esc(d.verified_source)}` : ""}</span>` : ""}
+        ${d.verified_year ? `<span class="verified ${d.verified_strength === "strong" && d.verified_current ? "strong" : "weak"}" title="${esc(d.verified_source || "")}${d.verified_strength === "strong" ? " — strong: a recording-level catalogue fact or two catalogues agreeing" : " — weak: one catalogue's text search or one store; check it before moving"}${d.verified_current ? "" : " (to be re-checked under the current matching rules)"}">earliest release ${esc(d.verified_year)}${d.verified_strength === "strong" ? " ✓" : " ?"}${d.verified_source ? ` · ${esc(d.verified_source)}` : ""}</span>` : ""}
+        ${Object.entries(d.variation_years || {}).map(([k, v]) => `<span class="verified ${v.strength}" title="this take's own release, not the original's">${esc(k.replace(/^[a-z]+:/, ""))} ${esc(v.year)}${v.strength === "strong" ? " ✓" : " ?"}</span>`).join("")}
         ${mis ? `<span class="misfiled">every copy is in the wrong year</span>` : ""}
       </div>
       <div class="dupe-rows">${rows.map(r => rowHtml(r, d)).join("")}</div>
       <div class="dupe-actions">
         <button class="btn ghost small" type="button" data-act="keep" disabled title="pick a copy with its radio button first">keep the chosen copy, remove the others</button>
-        ${canMove ? `<button class="btn ghost small" type="button" data-act="moveall" title="add each upload to ${esc(titleFor(target))} and take every copy out of ${years.map(y => titleFor(y)).join(", ")}">move everything to ${esc(target)} (≈${moveAllCost(rows)} units)</button>` : ""}
+        ${canMove ? `<button class="btn ghost small" type="button" data-act="moveall" title="add each upload of the original to ${esc(titleFor(target))} and take it out of ${years.map(y => titleFor(y)).join(", ")} (remixes keep their own year)">move the original to ${esc(target)} (≈${moveAllCost(rows.filter(r => r.variation === "original"))} units)</button>` : ""}
         ${!looked ? `<button class="btn ghost small" type="button" data-act="details" title="ask YouTube about these uploads: length, channel, views, upload date, region (${Math.ceil(new Set(rows.map(r => r.videoId)).size / 50)} unit)">look up the copies</button>` : ""}
         ${d.live ? "" : v.dismissed ? `<button class="btn ghost small" type="button" data-act="reopen">reopen</button>` : `<button class="btn ghost small" type="button" data-act="ok" title="no change needed: keep every copy as it is and stop listing this song">looks fine · dismiss</button>`}
       </div>
@@ -456,8 +476,12 @@ async function onClick(e) {
   switch (t.dataset.act) {
     case "play": { playHere(d, t); break; }
     case "details": { await busy(btn, async () => { await videoDetails(rowsOf(d).map(r => r.videoId), { detail: `${d.artist} - ${d.title}` }); refreshItem(d); afterChange(); }); break; }
-    case "ok": { mark(`${d.key}|ok`); toast(`Dismissed · ${d.artist} - ${d.title}`, false, { label: "Undo", fn: () => { unmark(`${d.key}|ok`); renderDupes(false); } }); refreshItem(d); break; }
-    case "reopen": { unmark(`${d.key}|ok`); refreshItem(d); break; }
+    case "ok": {
+      // "looks fine" keeps every copy; with a wrong-year flag showing it also says the year is right as filed
+      const v = viewOf(d); const ms = [`${d.key}|ok`, ...(v.wrong ? [`${d.key}|yearok`] : [])];
+      mark(...ms); toast(`Dismissed · ${d.artist} - ${d.title}`, false, { label: "Undo", fn: () => { ms.forEach(unmark); renderDupes(false); } }); refreshItem(d); break;
+    }
+    case "reopen": { unmark(`${d.key}|ok`); unmark(`${d.key}|yearok`); refreshItem(d); break; }
     case "keep": {
       const el = /** @type {HTMLElement} */ (t.closest(".dupe")); const chosen = /** @type {HTMLInputElement | null} */ ($(".keep:checked", el)); if (!chosen) return;
       const keepRow = rowFor(chosen, d); if (!keepRow) return;
@@ -475,7 +499,7 @@ async function onClick(e) {
       break;
     }
     case "moveall": {
-      const rows = rowsOf(d); const year = String(d.verified_year || ""); const units = moveAllCost(rows);
+      const rows = rowsOf(d).filter(r => r.variation === "original"); const year = String(d.verified_year || ""); const units = moveAllCost(rows);   // a remix keeps its own year
       if (!affordable(units)) return;
       if (!confirm(`Move every copy of “${d.artist} - ${d.title}” to ${titleFor(year)} — ${new Set(rows.map(r => r.videoId)).size} upload${new Set(rows.map(r => r.videoId)).size === 1 ? "" : "s"} added there (unless already in), ${rows.length} cop${rows.length === 1 ? "y" : "ies"} taken out of ${[...new Set(rows.map(r => titleFor(r.year)))].join(", ")}? (≈${units} quota units)`)) return;
       await busy(btn, async () => {
@@ -529,12 +553,12 @@ export async function bulkFix() {
   const f = filters(); const bulk = $("#cl-dupe-bulk");
   if (f.kind === "unavailable") { bulkSwap(); return; }
   if (!f.year) return;
-  /** @type {{ d: Dupe, r: Row, op: "trim" | "remove" | "move" }[]} */ const todo = [];
+  /** @type {{ d: Dupe, r: Row, op: "trim" | "remove" | "move", to?: string }[]} */ const todo = [];
   for (const { d, v } of filteredDupes()) for (const r of v.rows) {
     if (r.year !== f.year) continue;
     if (f.kind === "same-video" && r.copies > 1) todo.push({ d, r, op: "trim" });
     // a wrong-year copy goes when the verified year already has this edition, and moves there when it does not
-    else if (f.kind === "wrong-year" && wrongYear(d, r)) todo.push({ d, r, op: v.rows.some(o => o.year === String(d.verified_year) && o.edition === r.edition) ? "remove" : "move" });
+    else if (f.kind === "wrong-year" && wrongYear(d, r)) { const to = /** @type {{year: string}} */ (verifiedFor(d, r)).year; todo.push({ d, r, to, op: v.rows.some(o => o.year === to && o.variation === r.variation) ? "remove" : "move" }); }
   }
   if (!todo.length) return;
   const cost = (/** @type {typeof todo[0]} */ t) => t.op === "trim" ? READ + WRITE * (t.r.copies - 1) : t.op === "remove" ? READ + WRITE * t.r.copies : READ + WRITE + READ + WRITE * t.r.copies;
@@ -549,7 +573,7 @@ export async function bulkFix() {
     try {
       if (t.op === "trim") await removeRow(t.d, t.r, true, `Cleanup: remove the extra copy of a song added twice to “${titleFor(f.year)}” (one copy stays)`);
       else if (t.op === "remove") await removeRow(t.d, t.r, false, `Cleanup: remove the copy filed in the wrong year from “${titleFor(f.year)}” (the verified year already holds the song)`);
-      else await moveRow(t.d, t.r, String(t.d.verified_year));
+      else await moveRow(t.d, t.r, /** @type {string} */ (t.to));
       done++;
     } catch (e) { failed++; if (/quota/i.test(/** @type {Error} */ (e).message)) break; }
   }
