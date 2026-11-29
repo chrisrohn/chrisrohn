@@ -117,6 +117,7 @@ export interface Nightly {
   version: number; generated_at: string; day: string; mode: "live" | "plan"; units: number; budget: number;
   sign_in?: string;    // "ok", "not set up", "refused: …" or "wrong channel: …"
   channel?: string | null;   // the channel the sign-in belongs to
+  armed?: boolean;     // a run started by hand has written once: the automatic runs write too
   library: { rows: number; songs: number; takes: number; checked: number; unplayable: number; videos: number };
   years: { looked_tonight: number; verified: number };
   done: Record<string, number>; writes: number; failed: number; stopped: string; pending: Record<string, number>; waiting: Record<string, number>;

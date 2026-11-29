@@ -885,7 +885,10 @@ def check_sign_in(yt: YouTube, cfg: dict, profile: dict) -> str:
     return "ok"
 
 
-def run(cfg: dict, *, force: bool = False, plan_only: bool = False, http: Http | None = None, yt: YouTube | None = None) -> dict:
+def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool = True, http: Http | None = None, yt: YouTube | None = None) -> dict:
+    """One night's clean-up. `manual` is a run started by hand (Actions → Cleanup, or the command line): the automatic
+    runs (after the feed build, the fallback schedule) only plan until a manual run has written once ("armed"), so the
+    first writes always follow a plan the curator has had the chance to read."""
     opts = settings(cfg)
     today = pt_day()
     if not opts["enabled"]:
@@ -895,9 +898,12 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, http: Http |
     region = str(ycfg.get("region") or "US")
     yt = yt if yt is not None else YouTube.from_env(int(opts["units_per_run"]), region)
     sign_in = check_sign_in(yt, cfg, read_json(PROFILE_PATH, {}) or {}) if yt else "not set up"
-    if sign_in != "ok" or plan_only:
-        yt = None          # plan only: asked for, or the sign-in is missing, refused or for another channel
     state = read_json(STATE_PATH, {}) or {}
+    armed = bool(state.get("armed"))
+    if sign_in == "ok" and not plan_only and not manual and not armed:
+        log.info("cleanup: signed in, but not started yet — automatic runs only plan until Actions → Cleanup is run once by hand")
+    if sign_in != "ok" or plan_only or (not manual and not armed):
+        yt = None          # plan only: asked for, not started by hand yet, or the sign-in is missing, refused or for another channel
     if yt and state.get("last_day") == today and not force:
         log.info("cleanup: already ran for %s (Pacific quota day); --force runs it again", today)
         return {}
@@ -948,7 +954,7 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, http: Http |
             copies = after_writes(copies, reread, playlists, {x.vid: x for x in list(audio.values()) + list(repl.values())}, yt)
         if tonight:
             write_json(LEDGER_PATH, ledger[-int(opts["ledger_keep"]):], compact=True)
-        state.update({"last_day": today, "last_at": utcnow().isoformat(), "units": yt.units})
+        state.update({"last_day": today, "last_at": utcnow().isoformat(), "units": yt.units, "armed": True})
         write_json(STATE_PATH, state)
     counts = refresh_reports(profile, copies, cfg) if yt else {}
     pending: dict[str, int] = defaultdict(int)
@@ -957,7 +963,7 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, http: Http |
         if (f.key, f.take) not in done_keys:
             pending[f.cat] += 1
     report = {
-        "version": 1, "generated_at": utcnow().isoformat(), "day": today, "mode": mode, "sign_in": sign_in, "channel": state.get("channel_name"), "units": yt.units if yt else 0, "budget": int(opts["units_per_run"]),
+        "version": 1, "generated_at": utcnow().isoformat(), "day": today, "mode": mode, "sign_in": sign_in, "channel": state.get("channel_name"), "armed": bool(state.get("armed")), "units": yt.units if yt else 0, "budget": int(opts["units_per_run"]),
         "library": {"rows": len(copies), "songs": len(songs), "takes": sum(len(s.takes()) for s in songs), "checked": sum(1 for c in copies if c.facts is not None),
                     "unplayable": sum(1 for c in copies if c.why), "videos": sum(1 for c in copies if not c.audio)},
         "years": {"looked_tonight": looked, "verified": sum(1 for s in songs for t, cs in s.takes().items() if year_verdict(cache, s, t, cs)["current"])},

@@ -33,6 +33,7 @@ def _parser() -> argparse.ArgumentParser:
     clean = sub.add_parser("cleanup", help="the nightly clean-up of the year playlists (site/data/cleanup.json)")
     clean.add_argument("--plan", action="store_true", help="plan only: write nothing to YouTube, publish what a night would do")
     clean.add_argument("--force", action="store_true", help="run even if tonight's run already happened (Pacific quota day)")
+    clean.add_argument("--automatic", action="store_true", help="a scheduled run: it only plans until the clean-up has been run once by hand")
     clean.add_argument("--auth", action="store_true", help="one-time sign-in: print the refresh token for the YT_REFRESH_TOKEN secret")
     clean.add_argument("--store", action="store_true", help="with --auth, inside GitHub Actions: save the sign-in as the YTMUSIC_OAUTH_JSON secret (ADMIN_PAT) instead of printing it")
     sub.add_parser("seed-everynoise", help="scrape frozen Everynoise genre pages into data/seeds_everynoise.json")
@@ -92,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise SystemExit("No OAuth client: set YTMUSIC_OAUTH_CLIENT_ID and YTMUSIC_OAUTH_CLIENT_SECRET (SETUP.md §4).")
             authorize(cid, secret, store=args.store, cfg=cfg)
             return 0
-        run(cfg, force=args.force, plan_only=args.plan)
+        run(cfg, force=args.force, plan_only=args.plan, manual=not args.automatic)
         return 0
     if cmd == "daily":
         from .build import build_feed

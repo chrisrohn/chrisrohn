@@ -77,8 +77,11 @@ jobs:
           DISCOGS_TOKEN: ${{ secrets.DISCOGS_TOKEN }}
           PLAN_ONLY: ${{ inputs.plan_only }}
           FORCE: ${{ inputs.force }}
+          EVENT: ${{ github.event_name }}
         run: |
           args=""
+          # the automatic runs only plan until this workflow has been run once by hand, unticked
+          [ "$EVENT" != "workflow_dispatch" ] && args="$args --automatic"
           [ "$PLAN_ONLY" = "true" ] && args="$args --plan"
           [ "$FORCE" = "true" ] && args="$args --force"
           python -m discovery cleanup $args

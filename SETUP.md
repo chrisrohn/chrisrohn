@@ -241,7 +241,9 @@ is logged with its reasons in `data/cleanup_log.json`, the touched playlists are
 Cleanup tab shows the night's changes (each removal has **undo**), the questions, and the plan for the next nights.
 "Looks fine", "the year is right" and "keep the video" on the tab travel with your ratings and are honoured.
 
-It writes only with a YouTube sign-in for the channel that owns the playlists, and checks that every night: without
+The automatic runs only plan until you have run **Actions → Cleanup** once by hand with *Plan only* unticked, so the
+first writes always follow a plan you could read. It writes only with a YouTube sign-in for the channel that owns the
+playlists, and checks that every night: without
 one, or with one for another channel, it publishes the plan of what a night would do and writes nothing. The Cleanup
 tab's *Nightly clean-up* panel says which: "Signed in as …", or why not.
 

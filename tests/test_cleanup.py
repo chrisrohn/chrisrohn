@@ -258,3 +258,15 @@ def test_the_sign_in_comes_from_either_set_of_secrets_and_must_own_the_playlists
     other.channel = ("UCsomeoneelse", "Someone Else")
     report = cleanup.run(_cfg(), yt=other)
     assert report["mode"] == "plan" and report["sign_in"].startswith("wrong channel") and not other.log
+
+
+def test_the_automatic_runs_only_plan_until_the_first_run_by_hand(box):
+    write_json(Y.YEAR_CACHE, {})
+    pl, f = library()
+    yt = FakeYT(pl, f)
+    report = cleanup.run(_cfg(), yt=yt, manual=False)
+    assert report["mode"] == "plan" and report["sign_in"] == "ok" and report["armed"] is False and not yt.log
+    report = cleanup.run(_cfg(), yt=yt, manual=True)              # Actions → Cleanup, unticked
+    assert report["mode"] == "live" and yt.log and read_json(cleanup.STATE_PATH, {})["armed"] is True
+    yt2 = FakeYT(*library())
+    assert cleanup.run(_cfg(), yt=yt2, manual=False, force=True)["mode"] == "live"   # from then on the automatic runs write

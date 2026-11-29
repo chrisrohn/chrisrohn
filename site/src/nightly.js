@@ -54,6 +54,7 @@ export async function renderNightly() {
   const why = !s || s === "not set up" ? "it has no YouTube sign-in yet: run <b>Actions → Connect YouTube</b> (SETUP.md §4)"
     : s.startsWith("refused") ? `its YouTube sign-in was refused (expired or revoked): run <b>Actions → Connect YouTube</b> again <span class="muted">(${esc(s.slice(0, 120))})</span>`
     : s.startsWith("wrong channel") ? `${esc(s)} — run <b>Actions → Connect YouTube</b> and pick the channel that owns the playlists`
+    : !n.armed ? `signed in as ${esc(n.channel || "the playlists' owner")}, and waiting for you to start it: read the plan below, then run <b>Actions → Cleanup</b> once with <i>Plan only</i> unticked — after that it runs every night by itself`
     : `it was run as plan only${n.channel ? ` (signed in as ${esc(n.channel)})` : ""}`;
   const head = n.mode === "live"
     ? `Signed in as ${esc(n.channel || "the playlists' owner")} · last run ${esc(relTime(new Date(n.generated_at)))}: ${done ? esc(done) : "nothing needed changing"} · ${n.writes.toLocaleString()} writes, ${n.units.toLocaleString()} YouTube units${n.failed ? ` · ${n.failed} failed` : ""}${n.stopped ? ` · stopped: ${esc(n.stopped)}` : ""}`
