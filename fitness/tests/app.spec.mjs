@@ -238,7 +238,8 @@ test.describe("installable app", () => {
     await expect(page.locator(".fuel")).toContainText("Weigh in now and then");
     await page.locator("#tab-plan").click();
     await page.locator(".week-ahead li").nth(1).locator("summary").click();
-    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("[data-zwo]").click()]);
+    // the trainer day's own file: the committed plan can hold other indoor days with steps, each with its button
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator(`[data-zwo="${trainer.date}"]`).click()]);
     expect(file.suggestedFilename()).toMatch(/trainer-workout\.zwo$/);
     const xmlText = readFileSync(await file.path(), "utf8");
     expect(xmlText).toContain('<SteadyState Duration="720" Power="0.97">');
