@@ -243,24 +243,33 @@ Cleanup tab shows the night's changes (each removal has **undo**), the questions
 
 Without the three secrets below the job writes nothing and publishes the plan of what a night would do.
 
-1. In the Google Cloud console project the site already uses (§3), **APIs & Services → Credentials → Create
-   credentials → OAuth client ID**, type **TVs and Limited Input devices**, name it "Nightly clean-up". Note its
-   client id and client secret.
-2. **OAuth consent screen → Publish app** (to *In production*). A *Testing* app's refresh tokens expire after 7 days,
-   and the nightly run would stop signing in a week later. The app is unverified, which is fine for your own account:
-   Google shows a warning screen once, which you click through.
-3. On any computer with this repository and Python:
+All of it is done in a browser — no terminal:
 
-   ```bash
-   YT_CLIENT_ID=… YT_CLIENT_SECRET=… python -m discovery cleanup --auth
-   ```
+1. **Google Cloud console** (console.cloud.google.com, the project the site already uses, §3) → **APIs & Services →
+   Credentials → Create credentials → OAuth client ID**. Application type **Web application**, name "Nightly
+   clean-up". Under **Authorized redirect URIs** add exactly `https://developers.google.com/oauthplayground`.
+   Create it and copy the **Client ID** and **Client secret** it shows.
+2. Same console → **OAuth consent screen** (or *Google Auth Platform → Audience*) → **Publish app**, so it reads
+   *In production*. A *Testing* app's sign-in expires after 7 days and the nightly run would stop a week later. The
+   app stays unverified; that is fine for your own account (Google shows a warning screen once — **Advanced → Go to
+   … (unsafe)**).
+3. Open **developers.google.com/oauthplayground**:
+   - the **⚙ gear** (top right) → tick **Use your own OAuth credentials** → paste the Client ID and Client secret
+     (leave *Access type: Offline*) → close the panel;
+   - in **Step 1**, type `https://www.googleapis.com/auth/youtube` in the *Input your own scopes* box at the bottom
+     of the list → **Authorize APIs** → sign in as the account (or brand channel) that **owns the year playlists**
+     and allow access;
+   - in **Step 2**, click **Exchange authorization code for tokens** and copy the **Refresh token**.
+   If no refresh token appears, remove the app at myaccount.google.com/permissions and do Step 1 again.
+4. **GitHub** → the repository → **Settings → Secrets and variables → Actions → New repository secret**, three
+   times: `YT_CLIENT_ID` (the Client ID), `YT_CLIENT_SECRET` (the Client secret), `YT_REFRESH_TOKEN` (the refresh
+   token).
+5. GitHub → **Actions → Cleanup → Run workflow**: tick *Plan only* the first time and look at the plan on the
+   Cleanup tab, then run it again unticked. From then on it runs by itself after every feed build (and at 22:23
+   Pacific as a fallback), once per quota day.
 
-   It prints a code: open google.com/device, enter it, and sign in as the account (or brand channel) that **owns the
-   year playlists**. It then prints the refresh token.
-4. GitHub → the repository → **Settings → Secrets and variables → Actions**: add `YT_CLIENT_ID`, `YT_CLIENT_SECRET`
-   and `YT_REFRESH_TOKEN`.
-5. **Actions → Cleanup → Run workflow** with *Plan only* ticked to see the plan on the Cleanup tab, then again without
-   it. From then on it runs by itself after every feed build (and at 22:23 Pacific as a fallback), once per quota day.
+(With a terminal, `python -m discovery cleanup --auth` does step 3 by Google's device flow instead; it needs an
+OAuth client of type *TVs and Limited Input devices*.)
 
 Tuning lives under `cleanup:` in `discovery/config.yaml` (the night's unit budget — 40,000 of the project's 60,000 by
 default, the search budget, how long the year lookups may take, the per-song removal limit). The site counts what the
