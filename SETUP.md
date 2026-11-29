@@ -218,6 +218,63 @@ verifying playlist contents and adding or removing tracks: **⚙ → API activit
 the browser makes as it happens (endpoint, result, quota cost, and what it was for), with Copy / Download for the
 reply; [docs/youtube-api-compliance.md](docs/youtube-api-compliance.md) has the shot list and the reply to send.
 
+## 4. Nightly clean-up (writes to the year playlists while you sleep)
+
+The **Cleanup** workflow (`.github/workflows/cleanup.yml`, `discovery/cleanup.py`) runs every night after the feed
+build. It reads every year playlist through the YouTube Data API, checks every video with YouTube (plays in the US,
+embeds on the site, not deleted / private / age-restricted), and then, song by song:
+
+- keeps **one copy of each take**: an unremixed song keeps its **regular version** — the extended mix only when there
+  is no regular one, the radio edit only when it is all there is; each remix (one remixer's, whatever its length) and
+  each live take is a take of its own, kept once by the same rule;
+- keeps the **best copy** of that take: it plays here and on the site, it is the **audio track** (a video is swapped
+  for its audio track), it is the **original issue** rather than a remaster or deluxe reissue, it is an official upload;
+- swaps a take that **will not play** for a playable upload of the *same* take (YouTube Music's counterpart, else one
+  Data API search, every candidate checked to play, embed and be within a few seconds of the original's length);
+- files it in its **verified year**: the song's *earliest* release (a single before its album; a remaster dated by
+  the original), a remix by the remix's own release. Only a **strong** verdict (a recording-level catalogue fact, or
+  two catalogues agreeing) found under the current matching rules moves a song; anything weaker, a catalogue year
+  after the day you filed the song, or a year with no playlist is listed on the Cleanup tab for you to decide.
+
+Every write is the kept copy added first, then the other copies removed by the playlist item id read that night; each
+is logged with its reasons in `data/cleanup_log.json`, the touched playlists are read again to confirm it took, and the
+Cleanup tab shows the night's changes (each removal has **undo**), the questions, and the plan for the next nights.
+"Looks fine", "the year is right" and "keep the video" on the tab travel with your ratings and are honoured.
+
+The automatic runs only plan until you have run **Actions → Cleanup** once by hand with *Plan only* unticked, so the
+first writes always follow a plan you could read. It writes only with a YouTube sign-in for the channel that owns the
+playlists, and checks that every night: without
+one, or with one for another channel, it publishes the plan of what a night would do and writes nothing. The Cleanup
+tab's *Nightly clean-up* panel says which: "Signed in as …", or why not.
+
+**The sign-in is the one the September set-up already made** — the repository secrets `YTMUSIC_OAUTH_CLIENT_ID`,
+`YTMUSIC_OAUTH_CLIENT_SECRET` (a Google OAuth client of type *TVs and Limited Input devices*) and `YTMUSIC_OAUTH_JSON`
+(the sign-in itself, saved then by a *Connect YouTube Music* workflow). Everything below is in a browser:
+
+1. GitHub → **Actions → Cleanup → Run workflow**, *Plan only* ticked. When it finishes (and the site has deployed),
+   open the Cleanup tab: the panel says **Signed in as Indie Discotheque** — then run it once more unticked, and from
+   then on it runs by itself after every feed build (and at 22:23 Pacific as a fallback), once per quota day — or it
+   says the sign-in was refused or is for another channel. Then:
+2. GitHub → **Actions → Connect YouTube → Run workflow**. Open the run: its summary shows a code. Open
+   google.com/device on any phone or browser, enter the code, and sign in as the account (or brand channel) that
+   **owns the year playlists**. The workflow saves the new sign-in as `YTMUSIC_OAUTH_JSON` by itself (it is never
+   shown) and checks the channel. It needs the `ADMIN_PAT` secret: if the run says it is missing, create one at
+   github.com/settings/personal-access-tokens → *Fine-grained token* → only this repository → permission
+   **Secrets: Read and write**, add it as the repository secret `ADMIN_PAT`, and run Connect YouTube again.
+3. If Google refuses the sign-in after a week, the Google Cloud project's **OAuth consent screen** (or *Google Auth
+   Platform → Audience*) is still in *Testing*, whose sign-ins expire after 7 days: **Publish app** (to *In
+   production*; unverified is fine for your own account — Google shows a warning once, **Advanced → Go to …**) and
+   run Connect YouTube once more.
+
+Other ways in, if ever needed: the secrets `YT_CLIENT_ID` / `YT_CLIENT_SECRET` / `YT_REFRESH_TOKEN` (they win over the
+`YTMUSIC_OAUTH_*` ones) with a refresh token from developers.google.com/oauthplayground (a *Web application* client
+with the redirect URI `https://developers.google.com/oauthplayground`, scope `https://www.googleapis.com/auth/youtube`),
+or `python -m discovery cleanup --auth` in a terminal.
+
+Tuning lives under `cleanup:` in `discovery/config.yaml` (the night's unit budget — 40,000 of the project's 60,000 by
+default, the search budget, how long the year lookups may take, the per-song removal limit). The site counts what the
+night spent against the day's quota.
+
 ## Public vs. curator
 
 chrisrohn.com is public: anyone can browse, filter by source, play tracks and see **Picks** (the newest tracks in

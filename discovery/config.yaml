@@ -627,6 +627,34 @@ videos:
                                # unless time is left), so a decision made on the tab leaves the report the next morning
   job_budget_minutes: 41       # when run inside the daily job: never past this point of that job
 
+# ---------- Nightly clean-up of the year playlists (discovery/cleanup.py, the Cleanup workflow) ----------
+# Every night after the feed: every year playlist read through the YouTube Data API and every video in it checked
+# (plays in the region, embeds on the site, not deleted / private / age-restricted), then each song cut to one copy of
+# each take — an unremixed song keeps its regular version (the extended mix only without one, the radio edit only
+# when it is all there is), each remix / live take keeps one copy by the same rule — that copy the audio track, the
+# original issue rather than a remaster, swapped for a playable upload when it will not play, and filed in its
+# verified year (the original by the song's earliest release, a remix by the remix's own). Only strong year evidence
+# found under the current matching rules moves a song; the rest is listed for review on the Cleanup tab. Writes need
+# the YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN secrets (SETUP.md); without them the job publishes its plan.
+cleanup:
+  enabled: true
+  units_per_run: 40000            # the night's ceiling of YouTube Data API units (the project has youtube_music.daily_quota)
+  lookup_every_copy: true         # videos.list on every playlist row every night (≈1 unit per 50 rows, ~560 for the library)
+  move_to_verified_year: true
+  move_requires: strong           # strong: a recording-level catalogue fact or two catalogues agreeing; "any" also moves on weaker evidence
+  replace_unplayable: true
+  remove_unplayable_without_replacement: false   # never lose a song silently: listed for review instead
+  swap_video_for_audio: true
+  search_units: 3000              # Data API searches (100 units each) for replacements YouTube Music cannot name
+  counterpart_lookups: 400        # YouTube Music lookups (no quota) for replacements and audio tracks a night
+  year_lookup_minutes: 25         # catalogue lookups for takes not yet verified under the current rules, a batch a night
+  time_budget_minutes: 50         # the whole job (the workflow times out at 60)
+  replacement_tolerance_seconds: 15   # a replacement's length may differ from the dead copy's by this, or 10%
+  max_removals_per_song: 8        # more removals than this for one take is listed for review, never done unattended
+  max_writes_per_run: 600
+  ledger_keep: 20000              # data/cleanup_log.json: every write with its reasons (the tab can undo a removal from it)
+  shown: 500                      # changes, plan and review items published in site/data/cleanup.json
+
 # ---------- Concerts: who is playing near Detroit (discovery/concerts.py) ----------
 # The Songkick page, rebuilt from open sources: every artist played on Indie Discotheque in the last year (the
 # Last.fm 12-month chart of tt_discotheque, plus anyone filed into this year's playlist), asked on Bandsintown for

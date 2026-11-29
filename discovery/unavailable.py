@@ -26,13 +26,18 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from typing import Any
 
+from .editions import same_recording
 from .models import Item
-from .resolve import ATV, _pick, _shape, audio_counterpart, prefer_audio, prune_cache, search_audio, ytmusic
+from .resolve import ATV, _pick, _shape, _uncredit, audio_counterpart, prefer_audio, prune_cache, search_audio, ytmusic
 from .util import CACHE_DIR, SITE_DATA_DIR, Deadline, log, read_json, utcnow, write_json
 
 CACHE = CACHE_DIR / "counterparts.json"
 REPORT = SITE_DATA_DIR / "unavailable.json"
 CACHE_VERSION = 1
+# a dead row's miss found under rules older than this is asked again at once: 2 keeps a playable video when its audio
+# side is the dead track itself and checks the take matches (until 2026-11-28 that case was dropped, and none of 409
+# region-blocked audio tracks found a replacement)
+SEARCH_RULES = 2
 # a video row's audio side: 2 adds the song search when the watch playlist pairs no audio track (375 of the 376 rows
 # asked under version 1 came back empty), so every version-1 answer is asked again
 AUDIO_CACHE_VERSION = 2
@@ -42,7 +47,7 @@ def unavailable_entries(profile: dict, ratings: dict | None = None) -> list[dict
     """Every playlist row the last scan saw greyed out, plus what the site's playability audit found and pushed in
     the ratings file (`unplayable`: deleted, private and region-blocked videos the YouTube Music scan cannot see),
     newest year first. A row the scan and the audit both name is one row, the audit's reason kept."""
-    rows = [dict(e, why="greyed") for e in (profile.get("youtube") or {}).get("entries") or [] if e.get("avail") is False and e.get("videoId")]
+    rows = [dict(e, why=e.get("unplayable") or "greyed") for e in (profile.get("youtube") or {}).get("entries") or [] if e.get("avail") is False and e.get("videoId")]
     seen = {(str(e.get("playlistId") or ""), e["videoId"]): e for e in rows}
     for k, u in ((ratings or {}).get("unplayable") or {}).items():
         if not isinstance(u, dict) or not u.get("videoId"):
@@ -81,24 +86,32 @@ def find_counterpart(yt, artist: str, title: str, avoid: str) -> dict[str, Any] 
         return None
     it = Item(artist=artist, title=title, kind="track").normalize_credit()
     hits: list[dict] = []
+    # a row YouTube Music itself greys out in this region is never the counterpart
+    playable = lambda r: r.get("videoId") and r.get("videoId") != avoid and r.get("isAvailable", True) is not False   # noqa: E731
     try:
-        hits = [r for r in yt.search(f"{artist} {it.display_title}", filter="songs", limit=8) if r.get("videoId") != avoid]
+        hits = [r for r in yt.search(f"{artist} {it.display_title}", filter="songs", limit=8) if playable(r)]
     except Exception as exc:  # noqa: BLE001
         log.debug("counterpart search failed for %s – %s: %s", artist, title, exc)
         return None
     hit = _pick(hits, artist, it.display_title)
     if not hit:
         try:
-            hits = [r for r in yt.search(f"{artist} {it.display_title}", filter="videos", limit=5) if r.get("videoId") != avoid]
+            hits = [r for r in yt.search(f"{artist} {it.display_title}", filter="videos", limit=5) if playable(r)]
         except Exception:  # noqa: BLE001
             hits = []
         hit = _pick(hits, artist, it.display_title)
     if not hit:
         return None
     found = _shape(hit, "counterpart")
+    video = dict(found)
     prefer_audio(yt, found)
     if found.get("videoId") == avoid:
-        return None
+        # the video's audio side is the very track that will not play here: the video itself is the counterpart
+        # (until 2026-11-28 this case was dropped, and 409 region-blocked audio tracks found no replacement at all)
+        found = video
+    named = _uncredit(found.get("title"), artist) or found.get("title")   # "Roosevelt - Lovers (Official Video)" → "Lovers (Official Video)"
+    if not same_recording(named, title) and not same_recording(named, it.display_title):
+        return None   # another take (a remix for the original, the original for a remix) is not this song's replacement
     return {k: found.get(k) for k in ("videoId", "title", "album", "thumbnail", "videoType") if found.get(k) is not None}
 
 
@@ -122,6 +135,8 @@ def audio_side(yt, entry: dict) -> dict[str, Any] | None:
 def _due(row: dict | None, version: int, today: date, retry_days: int) -> bool:
     """Whether a row needs (another) lookup: never asked, asked under older rules, or a miss old enough to retry."""
     if row is None or row.get("v") != version:
+        return True
+    if not row.get("alt") and version == CACHE_VERSION and row.get("r", 1) < SEARCH_RULES and not str(row.get("k") or "").startswith("audio"):
         return True
     if row.get("alt") or not retry_days:
         return False
@@ -199,7 +214,7 @@ def build_report(profile: dict, cfg: dict, deadline: Deadline | None = None) -> 
             for (k, e), (_, alt, ok) in zip(todo, pool.map(look, todo), strict=True):
                 if ok:
                     looked += 1
-                    cache[k] = {"seen": today_s, "at": today_s, "alt": alt, "v": ver(e)}
+                    cache[k] = {"seen": today_s, "at": today_s, "alt": alt, "v": ver(e), **({"r": SEARCH_RULES} if e.get("why") != "video" else {"k": "audio"})}
 
     out: list[dict] = []
     for e in rows:

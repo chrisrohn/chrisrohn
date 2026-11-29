@@ -148,7 +148,7 @@ export async function videoDetails(ids, ctx = {}, fresh = false) {
       const sn = v.snippet || {}, cd = v.contentDetails || {}, st = v.statistics || {}, rr = cd.regionRestriction || {};
       const blocked = Array.isArray(rr.blocked) ? rr.blocked.includes(region) : Array.isArray(rr.allowed) ? !rr.allowed.includes(region) : false;
       const status = v.status || {};
-      state.videoInfo[v.id] = { title: sn.title || "", channel: sn.channelTitle || "", topic: /\s-\sTopic$/.test(sn.channelTitle || ""), seconds: isoSeconds(cd.duration), views: st.viewCount != null ? +st.viewCount : null, published: sn.publishedAt || null, blocked, embeddable: status.embeddable !== false, rejected: ["rejected", "failed", "deleted"].includes(status.uploadStatus) };
+      state.videoInfo[v.id] = { title: sn.title || "", channel: sn.channelTitle || "", topic: /\s-\sTopic$/.test(sn.channelTitle || ""), seconds: isoSeconds(cd.duration), views: st.viewCount != null ? +st.viewCount : null, published: sn.publishedAt || null, blocked, embeddable: status.embeddable !== false, rejected: ["rejected", "failed", "deleted"].includes(status.uploadStatus), age: (cd.contentRating || {}).ytRating === "ytAgeRestricted" };
     }
     for (const id of batch) if (!state.videoInfo[id] || (fresh && !(j.items || []).some((/** @type {any} */ v) => v.id === id))) state.videoInfo[id] = { title: "", channel: "", topic: false, seconds: null, views: null, published: null, blocked: false, embeddable: false, rejected: false, missing: true };   // deleted or private: YouTube leaves it out
   }

@@ -13,6 +13,7 @@ import { play, toggle, refreshNow } from "./player.js";
 import { personal, scoreOf } from "./rank.js";
 import { addYearFinder, discogsSearch } from "./yearfind.js";
 import { renderDupes, openCleanup } from "./dupes.js";
+import { renderNightly } from "./nightly.js";
 import { syncUrl } from "./url.js";
 import { openArtist } from "./artist.js";
 import { renderConcerts, concertsCount } from "./concerts.js";
@@ -52,7 +53,7 @@ export function render() {
   const concerts = state.view === "concerts"; $("#concerts").hidden = !concerts; if (concerts) renderConcerts();
   $("#videos").hidden = !videos; if (videos) renderVideos(false);
   refreshNow();
-  const cleanup = state.view === "cleanup"; $("#cleanup").hidden = !cleanup; if (cleanup) renderDupes(false);
+  const cleanup = state.view === "cleanup"; $("#cleanup").hidden = !cleanup; if (cleanup) { renderNightly(); renderDupes(false); }
   // the Video deck's empty state is renderVideos's own (it is also redrawn without render(): a verdict, an undo, the playlist read)
   if (!(videos && deckOn())) { const empty = $("#empty"); empty.hidden = vis.length > 0 || cleanup || concerts || videos; if (!empty.hidden) fillEmpty(empty); }
   // the pills show exactly what each tab would list right now: unrated tracks under the current filters (the

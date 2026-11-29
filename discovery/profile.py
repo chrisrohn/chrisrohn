@@ -332,7 +332,7 @@ def find_duplicates(where: dict[str, list[dict]] | list[dict]) -> list[dict]:
         for e in entries:
             ed = edition_of(e.get("title"))
             row = {"year": str(e.get("year") or ""), "playlistId": e.get("playlistId"), "videoId": e["videoId"], "position": e.get("position"),
-                   "title": e.get("title") or "", "edition": ed["edition"], "label": ed["label"]}
+                   "title": e.get("title") or "", "edition": ed["edition"], "label": ed["label"], "variation": ed["variant"]}
             for k in ("album", "duration", "videoType"):
                 if e.get(k) is not None:
                     row[k] = e[k]
@@ -374,14 +374,19 @@ def playlist_items(tracks: list[dict], year: str = "") -> list[dict]:
 
 def kinds_of(entries: list[dict]) -> list[str]:
     """The problems a song's rows add up to, in KIND_ORDER (see find_duplicates). The site recomputes this as rows
-    are cleaned, with the same rules in site/src/editions.js."""
+    are cleaned, with the same rules in site/src/editions.js.
+
+    Rows are compared per variation (editions.py variation_of), not per edition: two different remixes of a song are
+    two variations to keep, never "two uploads of the same edition" to cut to one (2026-11-28: 277 songs had a
+    remix listed for removal that way)."""
     per_playlist: dict[tuple[str, str], int] = {}
     years_by_edition: dict[str, set[str]] = {}
     videos_by_edition: dict[str, set[str]] = {}
     for r in entries:
         per_playlist[(r.get("playlistId") or r.get("year") or "", r["videoId"])] = per_playlist.get((r.get("playlistId") or r.get("year") or "", r["videoId"]), 0) + 1
-        years_by_edition.setdefault(r.get("edition") or "original", set()).add(str(r.get("year") or ""))
-        videos_by_edition.setdefault(r.get("edition") or "original", set()).add(r["videoId"])
+        v = r.get("variation") or r.get("edition") or "original"
+        years_by_edition.setdefault(v, set()).add(str(r.get("year") or ""))
+        videos_by_edition.setdefault(v, set()).add(r["videoId"])
     kinds = []
     if any(n > 1 for n in per_playlist.values()):
         kinds.append("same-video")
