@@ -115,6 +115,8 @@ export interface NightlyCopy { year: string; playlistId: string; videoId: string
 export interface NightlyReview { key: string; artist: string; title: string; take: string; issue: string; detail: string; copies: NightlyCopy[]; year?: number }
 export interface Nightly {
   version: number; generated_at: string; day: string; mode: "live" | "plan"; units: number; budget: number;
+  sign_in?: string;    // "ok", "not set up", "refused: …" or "wrong channel: …"
+  channel?: string | null;   // the channel the sign-in belongs to
   library: { rows: number; songs: number; takes: number; checked: number; unplayable: number; videos: number };
   years: { looked_tonight: number; verified: number };
   done: Record<string, number>; writes: number; failed: number; stopped: string; pending: Record<string, number>; waiting: Record<string, number>;

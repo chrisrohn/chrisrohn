@@ -1826,7 +1826,7 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   const feed = await fetch("http://127.0.0.1:8765/data/feed.json").then(r => r.json());
   const y = Object.keys(feed.youtube.playlists).sort().reverse()[1]; const pid = feed.youtube.playlists[y];
   const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
-  const nightly = { version: 1, generated_at: new Date().toISOString(), day, mode: "live", units: 1234, budget: 40000,
+  const nightly = { version: 1, generated_at: new Date().toISOString(), day, mode: "live", sign_in: "ok", channel: "Indie Discotheque", units: 1234, budget: 40000,
     library: { rows: 100, songs: 90, takes: 95, checked: 100, unplayable: 3, videos: 4 }, years: { looked_tonight: 12, verified: 60 },
     done: { dupes: 1 }, writes: 1, failed: 0, stopped: "", pending: { moves: 2 }, waiting: { "year re-check under the current rules": 5 },
     categories: { dupes: "songs cut to one copy of each take", moves: "songs moved to their verified year" },
@@ -1857,6 +1857,7 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   const box = page.locator("#cl-nightly");
   await expect(box).toBeVisible();
   await expect(box).toContainText("1 songs cut to one copy of each take · 1 writes, 1,234 YouTube units");
+  await expect(box).toContainText("Signed in as Indie Discotheque");
   await expect(box).toContainText("2 fixes for the next nights · waiting: 5 year re-check under the current rules · 1 for you to decide");
   await expect(page.locator("#cl-quota")).toContainText("~1,234 of");   // the server's spend counts against the same project's quota
   // a question: the year is right as filed — remembered as a hold the next night honours

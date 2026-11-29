@@ -33,6 +33,7 @@ job plans from the build's scan and publishes the plan, so the Cleanup tab shows
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -113,8 +114,20 @@ class YouTube:
 
     @classmethod
     def from_env(cls, budget: int, region: str = "US") -> YouTube | None:
-        ids = [os.environ.get(k, "").strip() for k in ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN")]
-        return cls(*ids, budget=budget, region=region) if all(ids) else None
+        """The sign-in from the repository secrets: YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN, or the
+        ytmusicapi OAuth sign-in already stored as YTMUSIC_OAUTH_CLIENT_ID / YTMUSIC_OAUTH_CLIENT_SECRET /
+        YTMUSIC_OAUTH_JSON (ytmusicapi's oauth.json, which carries a refresh token for the same YouTube scope)."""
+        env = lambda k: os.environ.get(k, "").strip()   # noqa: E731
+        cid, secret, refresh = env("YT_CLIENT_ID"), env("YT_CLIENT_SECRET"), env("YT_REFRESH_TOKEN")
+        if not (cid and secret and refresh):
+            cid, secret, refresh = env("YTMUSIC_OAUTH_CLIENT_ID"), env("YTMUSIC_OAUTH_CLIENT_SECRET"), refresh_token_of(env("YTMUSIC_OAUTH_JSON"))
+        return cls(cid, secret, refresh, budget=budget, region=region) if cid and secret and refresh else None
+
+    def whoami(self) -> tuple[str, str]:
+        """(channel id, channel name) the sign-in belongs to (1 unit)."""
+        j = self.call("GET", "/channels", 1, params={"part": "snippet", "mine": "true"}) or {}
+        ch = (j.get("items") or [{}])[0]
+        return ch.get("id") or "", (ch.get("snippet") or {}).get("title") or ""
 
     def token(self) -> str:
         if self._token and time.monotonic() < self._until:
@@ -199,6 +212,17 @@ class YouTube:
         j = self.call("GET", "/search", 100, params={"part": "snippet", "q": q, "type": "video", "videoCategoryId": "10", "videoEmbeddable": "true",
                                                     "regionCode": self.region, "maxResults": n, "safeSearch": "none"}) or {}
         return [(it.get("id") or {}).get("videoId") for it in j.get("items") or [] if (it.get("id") or {}).get("videoId")]
+
+
+def refresh_token_of(blob: str) -> str:
+    """The refresh token inside ytmusicapi's oauth.json (or a bare token pasted as is)."""
+    if not blob:
+        return ""
+    try:
+        data = json.loads(blob)
+    except ValueError:
+        return blob if re.fullmatch(r"[\w./-]{20,}", blob) else ""
+    return str((data or {}).get("refresh_token") or "") if isinstance(data, dict) else ""
 
 
 def _reason(r: requests.Response) -> str:
@@ -842,16 +866,38 @@ def refresh_reports(profile: dict, copies: list[Copy], cfg: dict) -> dict:
     return {"duplicates": len(dups), "unplayable": unav["count"], "videos": unav.get("video", 0)}
 
 
+def check_sign_in(yt: YouTube, cfg: dict, profile: dict) -> str:
+    """"ok" when the sign-in works and belongs to the channel that owns the year playlists; otherwise why not. A
+    sign-in for another account is never used to write, whatever it is allowed to do."""
+    want = str(((cfg.get("youtube_music") or {}).get("channel_id")) or (profile.get("youtube") or {}).get("channel") or "")
+    try:
+        got, name = yt.whoami()
+    except (QuotaSpent, YouTubeError, requests.RequestException) as exc:
+        log.error("cleanup: the YouTube sign-in does not work: %s", exc)
+        return f"refused: {str(exc)[:200]}"
+    state = read_json(STATE_PATH, {}) or {}
+    state["channel_name"] = name
+    write_json(STATE_PATH, state)
+    if want and got != want:
+        log.error("cleanup: the sign-in is for %s (%s), not the channel that owns the playlists (%s): nothing is written", name, got, want)
+        return f"wrong channel: signed in as {name or got}, the playlists belong to {want}"
+    log.info("cleanup: signed in as %s", name or got)
+    return "ok"
+
+
 def run(cfg: dict, *, force: bool = False, plan_only: bool = False, http: Http | None = None, yt: YouTube | None = None) -> dict:
     opts = settings(cfg)
-    state = read_json(STATE_PATH, {}) or {}
     today = pt_day()
     if not opts["enabled"]:
         log.info("cleanup: switched off (cleanup.enabled)")
         return {}
     ycfg = cfg.get("youtube_music") or {}
     region = str(ycfg.get("region") or "US")
-    yt = yt if yt is not None else (None if plan_only else YouTube.from_env(int(opts["units_per_run"]), region))
+    yt = yt if yt is not None else YouTube.from_env(int(opts["units_per_run"]), region)
+    sign_in = check_sign_in(yt, cfg, read_json(PROFILE_PATH, {}) or {}) if yt else "not set up"
+    if sign_in != "ok" or plan_only:
+        yt = None          # plan only: asked for, or the sign-in is missing, refused or for another channel
+    state = read_json(STATE_PATH, {}) or {}
     if yt and state.get("last_day") == today and not force:
         log.info("cleanup: already ran for %s (Pacific quota day); --force runs it again", today)
         return {}
@@ -911,7 +957,7 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, http: Http |
         if (f.key, f.take) not in done_keys:
             pending[f.cat] += 1
     report = {
-        "version": 1, "generated_at": utcnow().isoformat(), "day": today, "mode": mode, "units": yt.units if yt else 0, "budget": int(opts["units_per_run"]),
+        "version": 1, "generated_at": utcnow().isoformat(), "day": today, "mode": mode, "sign_in": sign_in, "channel": state.get("channel_name"), "units": yt.units if yt else 0, "budget": int(opts["units_per_run"]),
         "library": {"rows": len(copies), "songs": len(songs), "takes": sum(len(s.takes()) for s in songs), "checked": sum(1 for c in copies if c.facts is not None),
                     "unplayable": sum(1 for c in copies if c.why), "videos": sum(1 for c in copies if not c.audio)},
         "years": {"looked_tonight": looked, "verified": sum(1 for s in songs for t, cs in s.takes().items() if year_verdict(cache, s, t, cs)["current"])},
@@ -933,24 +979,54 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, http: Http |
 
 
 # ------------------------------------------------------------------ one-time sign-in (device flow)
-def authorize(client_id: str, client_secret: str) -> str:
-    """Google's device flow for the YouTube scope: prints a code to enter at google.com/device with the account that
-    owns the playlists, then the refresh token to store as the YT_REFRESH_TOKEN secret. Needs an OAuth client of type
-    "TVs and Limited Input devices"."""
+def authorize(client_id: str, client_secret: str, *, store: bool = False, cfg: dict | None = None) -> str:
+    """Google's device flow for the YouTube scope: a code to enter at google.com/device with the account that owns
+    the playlists. Needs an OAuth client of type "TVs and Limited Input devices" (the YTMUSIC_OAUTH_CLIENT_ID one is).
+
+    store=False (a terminal): prints the refresh token to paste into the YT_REFRESH_TOKEN secret.
+    store=True (the Connect YouTube workflow): never prints it — saves it as the YTMUSIC_OAUTH_JSON repository secret
+    with ADMIN_PAT (a fine-grained token with Secrets: read and write on this repository), then checks the sign-in
+    belongs to the channel that owns the year playlists."""
     r = requests.post("https://oauth2.googleapis.com/device/code", data={"client_id": client_id, "scope": "https://www.googleapis.com/auth/youtube"}, timeout=30)
-    r.raise_for_status()
+    if not r.ok:
+        raise SystemExit(f"Google refused the sign-in request ({r.status_code}: {r.text[:300]}). The OAuth client must be of type "
+                         "'TVs and Limited Input devices' (SETUP.md §4).")
     d = r.json()
-    print(f"\nOpen {d['verification_url']} and enter the code  {d['user_code']}  (sign in as the account that owns the year playlists)\n")
-    interval = int(d.get("interval", 5))
-    while True:
+    url, code = d.get("verification_url") or "https://www.google.com/device", d["user_code"]
+    print(f"\n{'=' * 64}\n  CONNECT YOUTUBE FOR THE NIGHTLY CLEAN-UP\n\n  1. Open {url}\n  2. Enter the code   {code}\n"
+          f"  3. Sign in as the account (or brand channel) that owns the year playlists, and allow access.\n{'=' * 64}\n", flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(f"## Connect YouTube\n\nOpen **{url}** and enter the code **`{code}`**, then sign in as the account that owns the year playlists.\n\n")
+    interval, until = int(d.get("interval", 5)), time.time() + min(int(d.get("expires_in", 900)), 900)
+    tok: dict = {}
+    while time.time() < until:
         time.sleep(interval)
-        t = requests.post("https://oauth2.googleapis.com/token", data={"client_id": client_id, "client_secret": client_secret, "device_code": d["device_code"],
-                                                                     "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}, timeout=30)
-        j = t.json()
-        if t.ok and j.get("refresh_token"):
-            print("Store this as the repository secret YT_REFRESH_TOKEN:\n\n" + j["refresh_token"] + "\n")
-            return j["refresh_token"]
+        j = requests.post("https://oauth2.googleapis.com/token", data={"client_id": client_id, "client_secret": client_secret, "device_code": d["device_code"],
+                                                                     "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}, timeout=30).json()
+        if j.get("refresh_token"):
+            tok = j
+            break
         if j.get("error") == "slow_down":
             interval += 5
         elif j.get("error") != "authorization_pending":
-            raise SystemExit(f"sign-in failed: {j}")
+            raise SystemExit(f"sign-in failed: {j.get('error')}: {j.get('error_description', '')}")
+    if not tok:
+        raise SystemExit("Timed out waiting for the sign-in: run it again.")
+    yt = YouTube(client_id, client_secret, tok["refresh_token"], budget=10)
+    verdict = check_sign_in(yt, cfg or {}, read_json(PROFILE_PATH, {}) or {})
+    if not store:
+        print("Store this as the repository secret YT_REFRESH_TOKEN:\n\n" + tok["refresh_token"] + "\n")
+    else:
+        admin, repo = os.environ.get("ADMIN_PAT", "").strip(), os.environ.get("GITHUB_REPOSITORY", "")
+        if not admin or not repo:
+            raise SystemExit("ADMIN_PAT is not set, so the sign-in could not be saved: add it (SETUP.md §4) and run this again.")
+        blob = json.dumps({"refresh_token": tok["refresh_token"], "scope": tok.get("scope"), "token_type": tok.get("token_type"), "saved_at": utcnow().isoformat()})
+        import subprocess
+        subprocess.run(["gh", "secret", "set", "YTMUSIC_OAUTH_JSON", "--repo", repo, "--body", blob], check=True, env=dict(os.environ, GH_TOKEN=admin))
+        print("Saved as the repository secret YTMUSIC_OAUTH_JSON.")
+    if verdict != "ok":
+        raise SystemExit(f"The sign-in works, but the nightly run will not write with it: {verdict}. Run this again and pick the channel that owns the playlists.")
+    print(f"Signed in as {(read_json(STATE_PATH, {}) or {}).get('channel_name') or 'the playlists owner'}: the nightly clean-up can write from tonight.")
+    return tok["refresh_token"]

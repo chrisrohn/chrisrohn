@@ -50,9 +50,14 @@ export async function renderNightly() {
   const pending = Object.entries(n.pending || {}).reduce((t, [, v]) => t + v, 0);
   const waiting = Object.entries(n.waiting || {}).map(([k, v]) => `${v.toLocaleString()} ${k}`).join(" · ");
   const lib = n.library || /** @type {Nightly["library"]} */ ({});
+  const s = n.sign_in || "";
+  const why = !s || s === "not set up" ? "it has no YouTube sign-in yet: run <b>Actions → Connect YouTube</b> (SETUP.md §4)"
+    : s.startsWith("refused") ? `its YouTube sign-in was refused (expired or revoked): run <b>Actions → Connect YouTube</b> again <span class="muted">(${esc(s.slice(0, 120))})</span>`
+    : s.startsWith("wrong channel") ? `${esc(s)} — run <b>Actions → Connect YouTube</b> and pick the channel that owns the playlists`
+    : `it was run as plan only${n.channel ? ` (signed in as ${esc(n.channel)})` : ""}`;
   const head = n.mode === "live"
-    ? `Last run ${esc(relTime(new Date(n.generated_at)))}: ${done ? esc(done) : "nothing needed changing"} · ${n.writes.toLocaleString()} writes, ${n.units.toLocaleString()} YouTube units${n.failed ? ` · ${n.failed} failed` : ""}${n.stopped ? ` · stopped: ${esc(n.stopped)}` : ""}`
-    : `Not writing yet: the run needs its YouTube sign-in (SETUP.md → “Nightly clean-up”). Below is what a night would do, planned ${esc(relTime(new Date(n.generated_at)))} from the build's scan.`;
+    ? `Signed in as ${esc(n.channel || "the playlists' owner")} · last run ${esc(relTime(new Date(n.generated_at)))}: ${done ? esc(done) : "nothing needed changing"} · ${n.writes.toLocaleString()} writes, ${n.units.toLocaleString()} YouTube units${n.failed ? ` · ${n.failed} failed` : ""}${n.stopped ? ` · stopped: ${esc(n.stopped)}` : ""}`
+    : `Not writing: ${why}. Below is what a night would do, planned ${esc(relTime(new Date(n.generated_at)))}.`;
   box.innerHTML = `<h3>Nightly clean-up</h3>
     <p class="muted">${head}</p>
     <p class="muted">${lib.rows ? `${lib.rows.toLocaleString()} rows · ${lib.songs.toLocaleString()} songs · ${lib.takes.toLocaleString()} takes${lib.checked ? ` · every copy checked with YouTube (${lib.unplayable.toLocaleString()} will not play here, ${lib.videos.toLocaleString()} videos)` : ""}` : ""}${n.years ? ` · ${n.years.verified.toLocaleString()} takes year-verified under the current rules (${n.years.looked_tonight.toLocaleString()} tonight)` : ""}</p>

@@ -241,35 +241,33 @@ is logged with its reasons in `data/cleanup_log.json`, the touched playlists are
 Cleanup tab shows the night's changes (each removal has **undo**), the questions, and the plan for the next nights.
 "Looks fine", "the year is right" and "keep the video" on the tab travel with your ratings and are honoured.
 
-Without the three secrets below the job writes nothing and publishes the plan of what a night would do.
+It writes only with a YouTube sign-in for the channel that owns the playlists, and checks that every night: without
+one, or with one for another channel, it publishes the plan of what a night would do and writes nothing. The Cleanup
+tab's *Nightly clean-up* panel says which: "Signed in as …", or why not.
 
-All of it is done in a browser — no terminal:
+**The sign-in is the one the September set-up already made** — the repository secrets `YTMUSIC_OAUTH_CLIENT_ID`,
+`YTMUSIC_OAUTH_CLIENT_SECRET` (a Google OAuth client of type *TVs and Limited Input devices*) and `YTMUSIC_OAUTH_JSON`
+(the sign-in itself, saved then by a *Connect YouTube Music* workflow). Everything below is in a browser:
 
-1. **Google Cloud console** (console.cloud.google.com, the project the site already uses, §3) → **APIs & Services →
-   Credentials → Create credentials → OAuth client ID**. Application type **Web application**, name "Nightly
-   clean-up". Under **Authorized redirect URIs** add exactly `https://developers.google.com/oauthplayground`.
-   Create it and copy the **Client ID** and **Client secret** it shows.
-2. Same console → **OAuth consent screen** (or *Google Auth Platform → Audience*) → **Publish app**, so it reads
-   *In production*. A *Testing* app's sign-in expires after 7 days and the nightly run would stop a week later. The
-   app stays unverified; that is fine for your own account (Google shows a warning screen once — **Advanced → Go to
-   … (unsafe)**).
-3. Open **developers.google.com/oauthplayground**:
-   - the **⚙ gear** (top right) → tick **Use your own OAuth credentials** → paste the Client ID and Client secret
-     (leave *Access type: Offline*) → close the panel;
-   - in **Step 1**, type `https://www.googleapis.com/auth/youtube` in the *Input your own scopes* box at the bottom
-     of the list → **Authorize APIs** → sign in as the account (or brand channel) that **owns the year playlists**
-     and allow access;
-   - in **Step 2**, click **Exchange authorization code for tokens** and copy the **Refresh token**.
-   If no refresh token appears, remove the app at myaccount.google.com/permissions and do Step 1 again.
-4. **GitHub** → the repository → **Settings → Secrets and variables → Actions → New repository secret**, three
-   times: `YT_CLIENT_ID` (the Client ID), `YT_CLIENT_SECRET` (the Client secret), `YT_REFRESH_TOKEN` (the refresh
-   token).
-5. GitHub → **Actions → Cleanup → Run workflow**: tick *Plan only* the first time and look at the plan on the
-   Cleanup tab, then run it again unticked. From then on it runs by itself after every feed build (and at 22:23
-   Pacific as a fallback), once per quota day.
+1. GitHub → **Actions → Cleanup → Run workflow**, *Plan only* ticked. When it finishes (and the site has deployed),
+   open the Cleanup tab: the panel says **Signed in as Indie Discotheque** — then run it once more unticked, and from
+   then on it runs by itself after every feed build (and at 22:23 Pacific as a fallback), once per quota day — or it
+   says the sign-in was refused or is for another channel. Then:
+2. GitHub → **Actions → Connect YouTube → Run workflow**. Open the run: its summary shows a code. Open
+   google.com/device on any phone or browser, enter the code, and sign in as the account (or brand channel) that
+   **owns the year playlists**. The workflow saves the new sign-in as `YTMUSIC_OAUTH_JSON` by itself (it is never
+   shown) and checks the channel. It needs the `ADMIN_PAT` secret: if the run says it is missing, create one at
+   github.com/settings/personal-access-tokens → *Fine-grained token* → only this repository → permission
+   **Secrets: Read and write**, add it as the repository secret `ADMIN_PAT`, and run Connect YouTube again.
+3. If Google refuses the sign-in after a week, the Google Cloud project's **OAuth consent screen** (or *Google Auth
+   Platform → Audience*) is still in *Testing*, whose sign-ins expire after 7 days: **Publish app** (to *In
+   production*; unverified is fine for your own account — Google shows a warning once, **Advanced → Go to …**) and
+   run Connect YouTube once more.
 
-(With a terminal, `python -m discovery cleanup --auth` does step 3 by Google's device flow instead; it needs an
-OAuth client of type *TVs and Limited Input devices*.)
+Other ways in, if ever needed: the secrets `YT_CLIENT_ID` / `YT_CLIENT_SECRET` / `YT_REFRESH_TOKEN` (they win over the
+`YTMUSIC_OAUTH_*` ones) with a refresh token from developers.google.com/oauthplayground (a *Web application* client
+with the redirect URI `https://developers.google.com/oauthplayground`, scope `https://www.googleapis.com/auth/youtube`),
+or `python -m discovery cleanup --auth` in a terminal.
 
 Tuning lives under `cleanup:` in `discovery/config.yaml` (the night's unit budget — 40,000 of the project's 60,000 by
 default, the search budget, how long the year lookups may take, the per-song removal limit). The site counts what the

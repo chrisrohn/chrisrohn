@@ -5,9 +5,9 @@ name: Cleanup
 # site), dead tracks swapped for a playable upload, songs moved to their verified year. Every write is logged with its
 # reasons in data/cleanup_log.json and published to the Cleanup tab (site/data/cleanup.json).
 #
-# This is the one workflow that writes to the YouTube playlists, and only with the three repository secrets
-# YT_CLIENT_ID, YT_CLIENT_SECRET and YT_REFRESH_TOKEN (SETUP.md → "Nightly clean-up"). Without them it publishes the
-# plan of what a night would do and writes nothing.
+# This is the one workflow that writes to the YouTube playlists, and only with a sign-in for the channel that owns them:
+# the YTMUSIC_OAUTH_* secrets (made and renewed by the Connect YouTube workflow) or YT_CLIENT_ID / YT_CLIENT_SECRET /
+# YT_REFRESH_TOKEN (SETUP.md §4). Without one, or with one for another channel, it publishes the plan and writes nothing.
 
 on:
   # straight after the day's feed build (it rescans the playlists every few days and refreshes the reports)
@@ -70,6 +70,10 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          # or the sign-in saved by the Connect YouTube workflow (the same secrets the September set-up made)
+          YTMUSIC_OAUTH_CLIENT_ID: ${{ secrets.YTMUSIC_OAUTH_CLIENT_ID }}
+          YTMUSIC_OAUTH_CLIENT_SECRET: ${{ secrets.YTMUSIC_OAUTH_CLIENT_SECRET }}
+          YTMUSIC_OAUTH_JSON: ${{ secrets.YTMUSIC_OAUTH_JSON }}
           DISCOGS_TOKEN: ${{ secrets.DISCOGS_TOKEN }}
           PLAN_ONLY: ${{ inputs.plan_only }}
           FORCE: ${{ inputs.force }}

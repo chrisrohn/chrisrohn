@@ -34,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     clean.add_argument("--plan", action="store_true", help="plan only: write nothing to YouTube, publish what a night would do")
     clean.add_argument("--force", action="store_true", help="run even if tonight's run already happened (Pacific quota day)")
     clean.add_argument("--auth", action="store_true", help="one-time sign-in: print the refresh token for the YT_REFRESH_TOKEN secret")
+    clean.add_argument("--store", action="store_true", help="with --auth, inside GitHub Actions: save the sign-in as the YTMUSIC_OAUTH_JSON secret (ADMIN_PAT) instead of printing it")
     sub.add_parser("seed-everynoise", help="scrape frozen Everynoise genre pages into data/seeds_everynoise.json")
     return p
 
@@ -84,8 +85,12 @@ def main(argv: list[str] | None = None) -> int:
         from .cleanup import authorize, run
 
         if args.auth:
-            authorize(os.environ.get("YT_CLIENT_ID", "").strip() or input("OAuth client id: ").strip(),
-                      os.environ.get("YT_CLIENT_SECRET", "").strip() or input("OAuth client secret: ").strip())
+            env = lambda *ks: next((os.environ[k].strip() for k in ks if os.environ.get(k, "").strip()), "")   # noqa: E731
+            cid = env("YT_CLIENT_ID", "YTMUSIC_OAUTH_CLIENT_ID") or (input("OAuth client id: ").strip() if not args.store else "")
+            secret = env("YT_CLIENT_SECRET", "YTMUSIC_OAUTH_CLIENT_SECRET") or (input("OAuth client secret: ").strip() if not args.store else "")
+            if not cid or not secret:
+                raise SystemExit("No OAuth client: set YTMUSIC_OAUTH_CLIENT_ID and YTMUSIC_OAUTH_CLIENT_SECRET (SETUP.md §4).")
+            authorize(cid, secret, store=args.store, cfg=cfg)
             return 0
         run(cfg, force=args.force, plan_only=args.plan)
         return 0

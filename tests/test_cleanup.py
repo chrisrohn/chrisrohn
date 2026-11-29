@@ -67,6 +67,12 @@ class FakeYT:
         self.units += 100
         return next((ids for k, ids in self.searches.items() if k in q), [])
 
+    channel = ("UCLyRuumpAkAqDKe3nmFZljw", "Indie Discotheque")   # the channel config.yaml says owns the playlists
+
+    def whoami(self):
+        self.units += 1
+        return self.channel
+
 
 def row(item, vid, title, channel, added="2020-06-01T00:00:00Z"):
     return {"item": item, "videoId": vid, "title": title, "channel": channel, "added": added}
@@ -231,3 +237,24 @@ def test_a_blocked_audio_track_gets_its_playable_video_not_nothing():
         def search(self, q, filter=None, limit=None):
             return [{"resultType": "song", "title": "Searching For (X Remix)", "artists": [{"name": "Flevans"}], "videoId": "rmx", "videoType": TOPIC}] if filter == "songs" else []
     assert unavailable.find_counterpart(Remix(), "Flevans", "Searching For", "dead") is None
+
+
+def test_the_sign_in_comes_from_either_set_of_secrets_and_must_own_the_playlists(box, monkeypatch):
+    for k in ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    # the ytmusicapi sign-in already stored in the repository is enough
+    monkeypatch.setenv("YTMUSIC_OAUTH_CLIENT_ID", "cid.apps.googleusercontent.com")
+    monkeypatch.setenv("YTMUSIC_OAUTH_CLIENT_SECRET", "sec")
+    monkeypatch.setenv("YTMUSIC_OAUTH_JSON", '{"access_token": "x", "refresh_token": "1//refresh-abc", "scope": "https://www.googleapis.com/auth/youtube", "expires_at": 1}')
+    yt = cleanup.YouTube.from_env(1000)
+    assert yt and (yt.client_id, yt.client_secret, yt.refresh_token) == ("cid.apps.googleusercontent.com", "sec", "1//refresh-abc")
+    # the YT_* secrets win when both are set
+    monkeypatch.setenv("YT_CLIENT_ID", "a"); monkeypatch.setenv("YT_CLIENT_SECRET", "b"); monkeypatch.setenv("YT_REFRESH_TOKEN", "c")
+    assert cleanup.YouTube.from_env(1000).refresh_token == "c"
+    # a sign-in for another channel never writes: the run only plans, and says why
+    write_json(Y.YEAR_CACHE, {})
+    pl, f = library()
+    other = FakeYT(pl, f)
+    other.channel = ("UCsomeoneelse", "Someone Else")
+    report = cleanup.run(_cfg(), yt=other)
+    assert report["mode"] == "plan" and report["sign_in"].startswith("wrong channel") and not other.log
