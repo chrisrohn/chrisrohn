@@ -393,3 +393,16 @@ def test_a_compilation_copy_is_not_the_original_issue():
     best_of = cleanup.Copy("1982", "P", "b", None, 1, "Yaz", 'Don\'t Go ("Best Of")', album="The Best of Yazoo", vtype=TOPIC)
     assert cleanup._reissue_rank(album) == 0 and cleanup._reissue_rank(best_of) == 1
     assert min([best_of, album], key=lambda c: cleanup.rank(c, "1982", set())) is album
+
+
+def test_the_earliest_release_of_the_song_not_of_the_one_recording_identified(monkeypatch):
+    """Röyksopp "Running To The Sea": the upload is the 2014 album's recording, the song a 2012 single."""
+    monkeypatch.setattr(Y, "lb_identify", lambda http, a, t: ({"recording_mbid": "album-rec"}, "matched"))
+    monkeypatch.setattr(Y, "mb_recording", lambda http, mbid, own="": (2014, ["GBW231400034"]))
+    monkeypatch.setattr(Y, "mb_search_year", lambda http, a, t: 2012)          # the single is another recording
+    monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: (2014, "GBW231400034"))
+    monkeypatch.setattr(Y, "mb_isrc_year", lambda http, i, own="": 2014)
+    monkeypatch.setattr(Y, "itunes_year", lambda http, a, t: None)
+    entry = Y.lookup_track(None, "Röyksopp", "Running To The Sea", util.load_config())
+    vd = Y.verdict(entry)
+    assert vd["year"] == 2012 and vd["strength"] == "strong"                  # the single, two years before the album

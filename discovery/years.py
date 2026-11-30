@@ -46,7 +46,8 @@ CACHE_VERSION = 2
 # under 1, a prefix match let "Song (X Remix)" take the original's year and "Song" a remix's. A remix, live take or
 # other recording of its own is asked again when its entry is older; nothing is moved between year playlists on an
 # older entry (discovery/cleanup.py).
-MATCH_VERSION = 4   # 3: a MusicBrainz text search alone is cross-checked (Deezer, Discogs, iTunes); ListenBrainz with its token.
+MATCH_VERSION = 5   # 5: every recording of the song is searched too, not only the identified one (single vs album version)
+                    # 3: a MusicBrainz text search alone is cross-checked (Deezer, Discogs, iTunes); ListenBrainz with its token.
                     # 4: a remix or live take dated by its own releases, never its release group's first date; a Discogs
                     #    master counted only when its tracklist holds the track
 # a store's date up to this many years before the catalogue's earliest is the same song's earlier release (the single
@@ -428,10 +429,14 @@ def lookup_track(http, artist: str, title: str, cfg: dict, reissue: bool = False
         lb_year = year_of(((lb.get("metadata") or {}).get("release") or {}).get("year"))
         if lb_year and not y:
             entry["found"]["musicbrainz"] = lb_year
-    if not lb or reissue:
-        y = mb_search_year(http, artist, title)
-        if y:
-            entry["found"]["musicbrainz-search"] = y
+    # always every recording of the song as well, not only the one ListenBrainz identified: MusicBrainz files a single
+    # and the album version as separate recordings, and the identified one is whichever the upload is. Röyksopp's
+    # "Running To The Sea" upload is the 2014 album's (ISRC GBW2314…), so its recording said 2014 and Deezer's album
+    # track agreed, while the song came out as a single in 2012. The text search takes the earliest of every
+    # recording with this title by this artist (the same take only: never a remix or live take of it).
+    y = mb_search_year(http, artist, title)
+    if y:
+        entry["found"]["musicbrainz-search"] = y
 
     # a MusicBrainz text search alone is a match on words, not an identified recording: it is cross-checked by the rest
     # of the chain, so one catalogue agreeing makes it strong and one disagreeing shows the doubt
