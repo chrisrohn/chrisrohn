@@ -129,7 +129,7 @@ def test_years_take_the_earliest_release_never_the_future_and_remixes_their_own(
 def library():
     pl = {
         "PL19": [row("i4", "b1", "Jungle - Casio (Official Video)", "Jungle"),
-                 row("i8", "e1", "Song (Y Remix)", "X - Topic", added="2022-01-01T00:00:00Z"), row("i9", "e2", "Song", "X - Topic"),
+                 row("i9", "e2", "Song", "X - Topic"),
                  row("i10", "g1", "Twice", "G - Topic"), row("i11", "g2", "Twice (Radio Edit)", "G - Topic"),
                  row("i12", "r1", "Fashion (2011 Remaster)", "Bowie - Topic"), row("i13", "r2", "Fashion", "Bowie - Topic"),
                  row("i14", "h1", "Only (Radio Edit)", "H - Topic")],
@@ -137,7 +137,8 @@ def library():
                  row("i15", "j1", "Grown Up", "J - Topic")],
         "PL21": [row("i3", "a1", "Lovers", "Roosevelt - Topic", added="2021-03-01T00:00:00Z"),
                  row("i5", "c1", "High (Miami Horror Remix)", "Phantogram - Topic"), row("i6", "c2", "High (Aaron Hibell Remix)", "Phantogram - Topic"),
-                 row("i7", "d1", "Searching For", "Flevans - Topic"), row("i16", "f1", "Tune", "Z - Topic")],
+                 row("i7", "d1", "Searching For", "Flevans - Topic"), row("i16", "f1", "Tune", "Z - Topic"),
+                 row("i8", "e1", "Song (Y Remix)", "X - Topic", added="2022-01-01T00:00:00Z")],
     }
     f = {r["videoId"]: facts(r["title"], r["channel"]) for rows in pl.values() for r in rows}
     f["b1"] = facts("Jungle - Casio (Official Video)", "Jungle", seconds=230)
@@ -153,7 +154,7 @@ def test_the_nightly_run_keeps_one_good_copy_of_each_take_in_its_verified_year(b
     write_json(Y.YEAR_CACHE, {
         item_key("Roosevelt", "Lovers"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}},
         item_key("X", "Song"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2019}},
-        item_key("X", "Song (Y Remix)"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021, "deezer": 2021}},   # the remix's own year (later than filed: two catalogues)
+        item_key("X", "Song (Y Remix)"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2019}},           # the remix's own year, not the 2021 it is filed in
         item_key("Z", "Tune"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz-search": 2020}},              # weak: never moved
     })
     write_json(cleanup.COUNTERPARTS, {"audio:b1": {"seen": "2026-11-28", "at": "2026-11-28", "alt": {"videoId": "b1a", "title": "Casio", "videoType": TOPIC}, "v": 2, "k": "audio"}})
@@ -170,8 +171,8 @@ def test_the_nightly_run_keeps_one_good_copy_of_each_take_in_its_verified_year(b
     assert {"c1", "c2"} <= set(held["PL21"])
     # the blocked track: replaced by the search's playable audio track of the same take (never the live one)
     assert "d2" in held["PL21"] and "d1" not in held["PL21"] and "d3" not in held["PL21"]
-    # the remix filed with the original moves to the remix's own year; the original stays in its own
-    assert "e1" in held["PL21"] and "e1" not in held["PL19"] and "e2" in held["PL19"]
+    # the remix filed in a later year moves to its own release's year; the original stays in its own
+    assert "e1" in held["PL19"] and "e1" not in held["PL21"] and "e2" in held["PL19"]
     # the regular version over the radio edit; the original issue over the remaster; a radio edit alone stays
     assert "g1" in held["PL19"] and "g2" not in held["PL19"]
     assert "r2" in held["PL19"] and "r1" not in held["PL19"]
@@ -381,4 +382,27 @@ def test_a_later_year_than_filed_takes_two_catalogues(box):
     assert [r["issue"] for r in report["review"]] == ["later-year"] and not report["plan"]       # one catalogue: asked, not moved
     write_json(Y.YEAR_CACHE, {item_key("Twin Shadow", "Shooting Holes"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021, "discogs": 2021}}})
     report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True, force=True)
-    assert [p["cat"] for p in report["plan"]] == ["moves"]                                         # two agreeing: moved
+    assert [r["issue"] for r in report["review"]] == ["later-year"] and not report["plan"]       # two agreeing: still asked
+    cfg = _cfg(); cfg["cleanup"]["move_to_later_year"] = True
+    report = cleanup.run(cfg, yt=FakeYT(pl, f), plan_only=True, force=True)
+    assert [p["cat"] for p in report["plan"]] == ["moves"]                                         # unless allowed in config
+
+
+def test_a_compilation_copy_is_not_the_original_issue():
+    album = cleanup.Copy("1982", "P", "a", None, 0, "Yaz", "Don't Go", album="Upstairs at Eric's", vtype=TOPIC)
+    best_of = cleanup.Copy("1982", "P", "b", None, 1, "Yaz", 'Don\'t Go ("Best Of")', album="The Best of Yazoo", vtype=TOPIC)
+    assert cleanup._reissue_rank(album) == 0 and cleanup._reissue_rank(best_of) == 1
+    assert min([best_of, album], key=lambda c: cleanup.rank(c, "1982", set())) is album
+
+
+def test_the_earliest_release_of_the_song_not_of_the_one_recording_identified(monkeypatch):
+    """Röyksopp "Running To The Sea": the upload is the 2014 album's recording, the song a 2012 single."""
+    monkeypatch.setattr(Y, "lb_identify", lambda http, a, t: ({"recording_mbid": "album-rec"}, "matched"))
+    monkeypatch.setattr(Y, "mb_recording", lambda http, mbid, own="": (2014, ["GBW231400034"]))
+    monkeypatch.setattr(Y, "mb_search_year", lambda http, a, t: 2012)          # the single is another recording
+    monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: (2014, "GBW231400034"))
+    monkeypatch.setattr(Y, "mb_isrc_year", lambda http, i, own="": 2014)
+    monkeypatch.setattr(Y, "itunes_year", lambda http, a, t: None)
+    entry = Y.lookup_track(None, "Röyksopp", "Running To The Sea", util.load_config())
+    vd = Y.verdict(entry)
+    assert vd["year"] == 2012 and vd["strength"] == "strong"                  # the single, two years before the album
