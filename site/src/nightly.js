@@ -82,7 +82,7 @@ function reviewHtml(r) {
       <div class="dupe-entries">${r.copies.map(c => `<span class="chip ${c.why ? "wrong" : ""}">${thumb(c.videoId)}${esc(c.year)} · ${esc(c.form === "regular" ? "" : c.form === "radio" ? "radio edit · " : "extended · ")}${c.audio ? "audio" : "video"}${c.why ? ` · ${esc(WHY[c.why] || c.why)}` : ""} ${open(c.videoId, c.playlistId)}</span>`).join("")}</div>
       ${isOwner() ? `<div class="dupe-actions">
         ${canMove ? `<button class="btn ghost small" type="button" data-nmove="${esc(String(r.year))}" title="add it to ${esc(titleFor(String(r.year)))} and take it out of where it is (about ${50 + 50 * r.copies.length} units)">move to ${esc(String(r.year))}</button>` : ""}
-        <button class="btn ghost small" type="button" data-nhold="${yearIssue ? "yearok" : "ok"}" title="the nightly run leaves it as it is from now on">${yearIssue ? "the year is right · keep it" : "keep as is"}</button>
+        <button class="btn ghost small" type="button" data-nhold="${yearIssue ? "yearok" : "keep"}" title="the nightly run leaves it as it is from now on">${yearIssue ? "the year is right · keep it" : "keep as is"}</button>
       </div>` : ""}
     </div>`;
 }
@@ -98,7 +98,7 @@ async function onClick(e) {
     try {
       await addToPlaylist(pid, vid, { why: "Cleanup: undo a removal the nightly clean-up made", detail: vid });
       // the next night must not take it out again: the song is kept as it is (a swap: the copy is kept as it is)
-      mark(...(cat === "audio" || cat === "streamable" ? [`unav:${pid}:${vid}`] : []), ...(key ? [`${key}|ok`] : []));
+      mark(...(cat === "audio" || cat === "streamable" ? [`unavkeep:${pid}:${vid}`] : []), ...(key ? [`${key}|keep`] : []));
       btn.textContent = "added back"; toast("Added back · the nightly run keeps it from now on");
     } catch (err) { btn.disabled = false; toast("Could not add it back: " + /** @type {Error} */ (err).message, true); }
     return;

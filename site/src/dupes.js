@@ -4,7 +4,8 @@
  *
  * The daily build writes data/duplicates.json (one item per song: discovery/profile.py find_duplicates) and
  * data/unavailable.json; feed.json carries the counts. What you do here is remembered as marks in
- * settings.dupesDone (synced across devices with the ratings): "<key>|ok" dismisses a song as fine,
+ * settings.dupesDone (synced across devices with the ratings): "<key>|keep" keeps a song as it is (the nightly clean-up
+ * honours it; the older "|ok" the browser's auto-clean wrote by itself is no longer read),
  * "<key>|<playlist>|<video>|gone" says that copy was removed, "…|one" that its extra copies were trimmed,
  * "…|in|<year>" that a move put it there. A song stays listed while the copies left still add up to a problem
  * (editions.js kindsOf), so removing one copy of three never hides the other two. */
@@ -82,7 +83,7 @@ export function capMarks(list) {
   if (list.length <= MARKS_CAP) return list;
   if (state.dupes) {
     const live = new Set([...(state.dupes || []).map(d => d.key), ...unavailableRows().map(unavKey)]);
-    list = list.filter(m => live.has(m.startsWith("unav:") ? m : m.split("|")[0]));
+    list = list.filter(m => /^unavkeep:|\|(?:keep|yearok)$/.test(m) || live.has(m.startsWith("unav:") ? m : m.split("|")[0]));   // the curator's holds are never dropped
   }
   return list.slice(-MARKS_CAP);
 }
@@ -155,7 +156,7 @@ export const trusted = v => !!v && v.strength === "strong" && v.current;
  * copies, but a copy filed outside a trusted verified year lists it again until that is fixed or marked ("|yearok").
  * @param {Dupe} d @returns {View} */
 export function viewOf(d) {
-  const rows = rowsOf(d); const kinds = kindsOf(rows); const dismissed = !d.live && has(`${d.key}|ok`);
+  const rows = rowsOf(d); const kinds = kindsOf(rows); const dismissed = !d.live && has(`${d.key}|keep`);
   const wrong = !d.live && !has(`${d.key}|yearok`) && rows.some(r => { const v = verifiedFor(d, r); return trusted(v) && r.year !== /** @type {{year: string}} */ (v).year; });
   return { rows, kinds, dismissed, wrong, open: (!dismissed && kinds.some(k => k !== "versions")) || wrong };
 }
@@ -455,8 +456,9 @@ async function onClick(e) {
   if (t.dataset.act === "more") { state.dupePage++; renderDupes(false); return; }
   if (t.dataset.act === "keepvideo") {
     const key = /** @type {HTMLElement} */ (t.closest(".dupe")).dataset.key || ""; const u = unavFor(key); if (!u) return;
-    mark(key); renderDupes(false);
-    toast(`Keeping the video · ${u.artist} - ${u.title}`, false, { label: "Undo", fn: () => { unmark(key); renderDupes(false); } });
+    const hold = `unavkeep:${u.playlistId}:${u.videoId}`;   // the decision the nightly clean-up honours
+    mark(key, hold); renderDupes(false);
+    toast(`Keeping the video · ${u.artist} - ${u.title}`, false, { label: "Undo", fn: () => { unmark(key); unmark(hold); renderDupes(false); } });
     return;
   }
   const d = itemFor(t); if (!d) return;
@@ -479,10 +481,10 @@ async function onClick(e) {
     case "details": { await busy(btn, async () => { await videoDetails(rowsOf(d).map(r => r.videoId), { detail: `${d.artist} - ${d.title}` }); refreshItem(d); afterChange(); }); break; }
     case "ok": {
       // "looks fine" keeps every copy; with a wrong-year flag showing it also says the year is right as filed
-      const v = viewOf(d); const ms = [`${d.key}|ok`, ...(v.wrong ? [`${d.key}|yearok`] : [])];
+      const v = viewOf(d); const ms = [`${d.key}|keep`, ...(v.wrong ? [`${d.key}|yearok`] : [])];
       mark(...ms); toast(`Dismissed · ${d.artist} - ${d.title}`, false, { label: "Undo", fn: () => { ms.forEach(unmark); renderDupes(false); } }); refreshItem(d); break;
     }
-    case "reopen": { unmark(`${d.key}|ok`); unmark(`${d.key}|yearok`); refreshItem(d); break; }
+    case "reopen": { unmark(`${d.key}|keep`); unmark(`${d.key}|ok`); unmark(`${d.key}|yearok`); refreshItem(d); break; }
     case "keep": {
       const el = /** @type {HTMLElement} */ (t.closest(".dupe")); const chosen = /** @type {HTMLInputElement | null} */ ($(".keep:checked", el)); if (!chosen) return;
       const keepRow = rowFor(chosen, d); if (!keepRow) return;
