@@ -369,6 +369,11 @@ def test_no_replacement_is_said_only_after_a_search_and_a_search_is_remembered(b
     yt = FakeYT(*library(), search={"Flevans": ["d2"]})
     cleanup.run(_cfg(), yt=yt, plan_only=True, force=True)
     assert read_json(cleanup.COUNTERPARTS, {})["search:d1"]["alt"]["videoId"] == "d2"
+    yt0 = FakeYT(*library())                                                  # a miss is remembered too: not searched again
+    cleanup.run(_cfg(), yt=yt0, plan_only=True, force=True)
+    missed = [k for k, v in read_json(cleanup.COUNTERPARTS, {}).items() if k.startswith("search:") and not v.get("alt")]
+    assert missed and all(read_json(cleanup.COUNTERPARTS, {})[k].get("r") == unavailable.SEARCH_RULES for k in missed)
+    assert yt0.units < 100                                                    # no search at all: every take remembered
     again = FakeYT(*library(), search={"Flevans": ["d2"]})
     report = cleanup.run(_cfg(), yt=again, plan_only=True, force=True)
     assert again.units < yt.units and any(p["cat"] == "streamable" for p in report["plan"])   # the remembered answer, no new search
