@@ -646,7 +646,7 @@ cleanup:
   replace_unplayable: true
   remove_unplayable_without_replacement: false   # never lose a song silently: listed for review instead
   swap_video_for_audio: true
-  search_units: 3000              # Data API searches (100 units each) for replacements YouTube Music cannot name
+  search_units: 15000             # Data API searches (100 units each, ~150 a night) for replacements YouTube Music cannot name; answers are kept
   counterpart_lookups: 400        # YouTube Music lookups (no quota) for replacements and audio tracks a night
   year_lookup_minutes: 25         # catalogue lookups for takes not yet verified under the current rules, a batch a night
   time_budget_minutes: 50         # the whole job (the workflow times out at 60)
