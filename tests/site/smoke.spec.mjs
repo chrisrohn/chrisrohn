@@ -602,7 +602,8 @@ test("the Cleanup tab: the duplicate report, filters, and the bulk button once a
   await expect.poll(() => page.locator("#cl-dupes .dupe").count()).toBeGreaterThan(10);
   await expect(page.locator("#cl-dupe-shown")).toContainText(/\d+ songs/);
   // every song lays out its copies as rows: a keep radio, a thumbnail that plays, the year, the edition, the actions
-  const song = page.locator("#cl-dupes .dupe").first();
+  // (the first song with two uploads: a same-video duplicate sorts first and is one row, "×2 copies")
+  const song = page.locator("#cl-dupes .dupe").filter({ has: page.locator(".drow + .drow") }).first();
   await expect(song.locator(".flag").first()).toBeVisible();
   expect(await song.locator(".drow").count()).toBeGreaterThan(1);
   const row = song.locator(".drow").first();
