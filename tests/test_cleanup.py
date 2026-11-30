@@ -123,7 +123,7 @@ def test_years_take_the_earliest_release_never_the_future_and_remixes_their_own(
     rec = {"releases": [{"date": "2019-05-01", "release-group": {"secondary-types": ["Remix"]}}, {"date": "2021-01-01", "release-group": {}}]}
     assert Y._earliest_from_releases(rec, "remix") == 2019 and Y._earliest_from_releases(rec) == 2021
     assert Y.verdict({"v": 2, "found": {"musicbrainz": 2020}})["current"] is False
-    assert Y.verdict({"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True}
+    assert Y.verdict({"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True, "agree": 1}
 
 
 def library():
@@ -153,7 +153,7 @@ def test_the_nightly_run_keeps_one_good_copy_of_each_take_in_its_verified_year(b
     write_json(Y.YEAR_CACHE, {
         item_key("Roosevelt", "Lovers"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}},
         item_key("X", "Song"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2019}},
-        item_key("X", "Song (Y Remix)"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021}},           # the remix's own year
+        item_key("X", "Song (Y Remix)"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021, "deezer": 2021}},   # the remix's own year (later than filed: two catalogues)
         item_key("Z", "Tune"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz-search": 2020}},              # weak: never moved
     })
     write_json(cleanup.COUNTERPARTS, {"audio:b1": {"seen": "2026-11-28", "at": "2026-11-28", "alt": {"videoId": "b1a", "title": "Casio", "videoType": TOPIC}, "v": 2, "k": "audio"}})
@@ -195,13 +195,15 @@ def test_the_nightly_run_keeps_one_good_copy_of_each_take_in_its_verified_year(b
 def test_curator_holds_and_the_safety_limits(box):
     write_json(Y.YEAR_CACHE, {})
     pl, f = library()
-    write_json(cleanup.RATINGS_PATH, {"cleanup": {"holds": [f"{item_key('Roosevelt', 'Lovers')}|ok", "unav:PL19:b1"]}})
+    # the curator's own holds count; the older automatic marks ("|ok", "unav:") are ignored
+    write_json(cleanup.RATINGS_PATH, {"cleanup": {"holds": [f"{item_key('Roosevelt', 'Lovers')}|keep", "unavkeep:PL19:b1", f"{item_key('G', 'Twice')}|ok", "unav:PL19:r1"]}})
     cfg = _cfg()
     cfg["cleanup"]["max_removals_per_song"] = 0
     yt = FakeYT(pl, f)
     report = cleanup.run(cfg, yt=yt)
     held = {pid: [r["videoId"] for r in rows] for pid, rows in yt.pl.items()}
-    assert {"a1", "a2"} <= set(held["PL20"]) and "a1" in held["PL21"]          # "looks fine": every copy kept
+    assert {"a1", "a2"} <= set(held["PL20"]) and "a1" in held["PL21"]          # "keep as is": every copy kept
+    assert cleanup.load_holds() == {f"{item_key('Roosevelt', 'Lovers')}|keep", "unavkeep:PL19:b1"}
     assert "b1" in held["PL19"]                                                # kept as the video
     assert not [e for e in yt.log if e[0] == "delete"]                         # nothing removed beyond the per-song limit
     assert any(r["issue"] == "many-copies" for r in report["review"])
@@ -344,3 +346,29 @@ def test_a_discogs_year_carries_its_page_for_the_attribution(monkeypatch):
                                 {"title": "Lifelike - Discopolis", "year": "2009", "uri": "/master/456"}]}
     assert Y.discogs_master(Http(), "Lifelike", "Discopolis", "tok") == (2006, "https://www.discogs.com/master/123-Lifelike-Discopolis")
     assert seen["Authorization"] == "Discogs token=tok" and "token" not in seen["params"]   # the token never in the URL
+
+
+def test_no_replacement_is_said_only_after_a_search_and_a_search_is_remembered(box):
+    write_json(Y.YEAR_CACHE, {})
+    cfg = _cfg(); cfg["cleanup"]["search_units"] = 0                         # no search budget tonight
+    pl, f = library()
+    report = cleanup.run(cfg, yt=FakeYT(pl, f), plan_only=True)
+    assert not any(r["issue"] == "no-replacement" for r in report["review"])    # not searched: waiting, not "none found"
+    assert report["waiting"].get("unplayable, searched for a replacement on a later night")
+    yt = FakeYT(*library(), search={"Flevans": ["d2"]})
+    cleanup.run(_cfg(), yt=yt, plan_only=True, force=True)
+    assert read_json(cleanup.COUNTERPARTS, {})["search:d1"]["alt"]["videoId"] == "d2"
+    again = FakeYT(*library(), search={"Flevans": ["d2"]})
+    report = cleanup.run(_cfg(), yt=again, plan_only=True, force=True)
+    assert again.units < yt.units and any(p["cat"] == "streamable" for p in report["plan"])   # the remembered answer, no new search
+
+
+def test_a_later_year_than_filed_takes_two_catalogues(box):
+    pl = {"PL19": [], "PL20": [row("s1", "t1", "Shooting Holes", "Twin Shadow - Topic", added="2022-01-01T00:00:00Z")], "PL21": []}
+    f = {"t1": facts("Shooting Holes", "Twin Shadow - Topic")}
+    write_json(Y.YEAR_CACHE, {item_key("Twin Shadow", "Shooting Holes"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021}}})
+    report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True)
+    assert [r["issue"] for r in report["review"]] == ["later-year"] and not report["plan"]       # one catalogue: asked, not moved
+    write_json(Y.YEAR_CACHE, {item_key("Twin Shadow", "Shooting Holes"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021, "discogs": 2021}}})
+    report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True, force=True)
+    assert [p["cat"] for p in report["plan"]] == ["moves"]                                         # two agreeing: moved

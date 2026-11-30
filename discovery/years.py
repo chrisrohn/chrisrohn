@@ -732,10 +732,11 @@ def verdict(entry: dict | None, ri: Reissue | None = None) -> dict:
     `current` says the entry was matched under the present rules (MATCH_VERSION); only a current, strong verdict moves
     a song unattended."""
     if not entry or entry.get("v") != CACHE_VERSION:
-        return {"year": None, "source": None, "strength": "", "current": False}
+        return {"year": None, "source": None, "strength": "", "current": False, "agree": 0}
     found = entry.get("found") or {}
     y, src = decide_found(found, ri)
-    return {"year": y, "source": src, "strength": year_strength(found, y), "current": entry.get("m") == MATCH_VERSION}
+    agree = len({_FAMILY[s] for s, v in found.items() if s in _FAMILY and v == y}) if y else 0
+    return {"year": y, "source": src, "strength": year_strength(found, y), "current": entry.get("m") == MATCH_VERSION, "agree": agree}
 
 
 def annotate_duplicate_years(dups: list[dict], cfg: dict, http, deadline: Deadline | None = None) -> int:

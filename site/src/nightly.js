@@ -19,7 +19,7 @@ import { mark } from "./dupes.js";
 const LIVE_FOR_MS = 48 * 3600e3;
 /** @type {Record<string, string>} */
 const ISSUE = {
-  "weak-year": "maybe in the wrong year", "year-after-filing": "catalogue year after you filed it", "no-playlist": "no playlist for its year",
+  "weak-year": "maybe in the wrong year", "later-year": "a later year, one catalogue only", "year-after-filing": "catalogue year after you filed it", "no-playlist": "no playlist for its year",
   "no-replacement": "will not play, nothing to replace it", "many-copies": "too many copies to remove unattended", "held-wrong-year": "marked fine, but in the wrong year",
 };
 /** @type {Record<string, string>} */
@@ -74,7 +74,7 @@ function changeHtml(e) {
 }
 /** @param {Review} r */
 function reviewHtml(r) {
-  const yearIssue = r.issue === "weak-year" || r.issue === "year-after-filing" || r.issue === "held-wrong-year";
+  const yearIssue = r.issue === "weak-year" || r.issue === "later-year" || r.issue === "year-after-filing" || r.issue === "held-wrong-year";
   const canMove = yearIssue && r.year && (knownYear(String(r.year)) || state.playlists[String(r.year)]) && r.copies.every(c => c.item);
   return `<div class="dupe" data-nkey="${esc(r.key)}" data-ntake="${esc(r.take)}">
       <div class="dupe-song"><span class="dname"><b>${esc(r.artist)}</b> - ${esc(r.title)}${r.take !== "original" ? ` <span class="muted">(${esc(r.take.replace(/^[a-z]+:/, ""))})</span>` : ""}</span> <span class="flags"><span class="flag ${yearIssue ? "versions" : "dead"}">${esc(ISSUE[r.issue] || r.issue)}</span></span></div>
@@ -82,7 +82,7 @@ function reviewHtml(r) {
       <div class="dupe-entries">${r.copies.map(c => `<span class="chip ${c.why ? "wrong" : ""}">${thumb(c.videoId)}${esc(c.year)} · ${esc(c.form === "regular" ? "" : c.form === "radio" ? "radio edit · " : "extended · ")}${c.audio ? "audio" : "video"}${c.why ? ` · ${esc(WHY[c.why] || c.why)}` : ""} ${open(c.videoId, c.playlistId)}</span>`).join("")}</div>
       ${isOwner() ? `<div class="dupe-actions">
         ${canMove ? `<button class="btn ghost small" type="button" data-nmove="${esc(String(r.year))}" title="add it to ${esc(titleFor(String(r.year)))} and take it out of where it is (about ${50 + 50 * r.copies.length} units)">move to ${esc(String(r.year))}</button>` : ""}
-        <button class="btn ghost small" type="button" data-nhold="${yearIssue ? "yearok" : "ok"}" title="the nightly run leaves it as it is from now on">${yearIssue ? "the year is right · keep it" : "keep as is"}</button>
+        <button class="btn ghost small" type="button" data-nhold="${yearIssue ? "yearok" : "keep"}" title="the nightly run leaves it as it is from now on">${yearIssue ? "the year is right · keep it" : "keep as is"}</button>
       </div>` : ""}
     </div>`;
 }
@@ -98,7 +98,7 @@ async function onClick(e) {
     try {
       await addToPlaylist(pid, vid, { why: "Cleanup: undo a removal the nightly clean-up made", detail: vid });
       // the next night must not take it out again: the song is kept as it is (a swap: the copy is kept as it is)
-      mark(...(cat === "audio" || cat === "streamable" ? [`unav:${pid}:${vid}`] : []), ...(key ? [`${key}|ok`] : []));
+      mark(...(cat === "audio" || cat === "streamable" ? [`unavkeep:${pid}:${vid}`] : []), ...(key ? [`${key}|keep`] : []));
       btn.textContent = "added back"; toast("Added back · the nightly run keeps it from now on");
     } catch (err) { btn.disabled = false; toast("Could not add it back: " + /** @type {Error} */ (err).message, true); }
     return;

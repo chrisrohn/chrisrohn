@@ -602,7 +602,7 @@ test("the Cleanup tab: the duplicate report, filters, and the bulk button once a
   await expect.poll(() => page.locator("#cl-dupes .dupe").count()).toBeGreaterThan(10);
   await expect(page.locator("#cl-dupe-shown")).toContainText(/\d+ songs/);
   // every song lays out its copies as rows: a keep radio, a thumbnail that plays, the year, the edition, the actions
-  // (the first song with two uploads: a same-video duplicate sorts first and is one row, "×2 copies")
+  // (a song whose copies are two rows: the same video twice in one year folds into one ×2 row)
   const song = page.locator("#cl-dupes .dupe").filter({ has: page.locator(".drow + .drow") }).first();
   await expect(song.locator(".flag").first()).toBeVisible();
   expect(await song.locator(".drow").count()).toBeGreaterThan(1);
@@ -1872,7 +1872,7 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   await expect(box.locator("button[data-nundo]")).toHaveText("added back");
   const add = calls.find(c => c.method === "POST"); expect(JSON.parse(add.body).snippet).toMatchObject({ playlistId: pid, resourceId: { videoId: "radioE" } });
   const marks = JSON.parse(await page.evaluate(() => localStorage.getItem("id:settings") || "{}")).dupesDone;
-  expect(marks).toEqual(expect.arrayContaining(["songT|yearok", "songR|ok"]));
+  expect(marks).toEqual(expect.arrayContaining(["songT|yearok", "songR|keep"]));
   expect(errors).toEqual([]);
   await ctx.close();
 });

@@ -68,7 +68,7 @@ DEFAULTS: dict[str, Any] = {
     "replace_unplayable": True,
     "remove_unplayable_without_replacement": False,   # a song is never lost silently: listed for review instead
     "swap_video_for_audio": True,
-    "search_units": 3000,            # Data API search.list (100 units each) for replacements YouTube Music cannot name
+    "search_units": 15000,           # Data API search.list (100 units each) for replacements YouTube Music cannot name
     "counterpart_lookups": 400,      # YouTube Music lookups (free) for replacements and audio tracks a night
     "year_lookup_minutes": 25,       # catalogue lookups for songs never verified under the current rules
     "replacement_tolerance_seconds": 15,   # a replacement's length may differ from the dead copy's by this or 10%
@@ -456,7 +456,7 @@ def official(c: Copy) -> bool:
 
 def quality(c: Copy, held: set[str]) -> tuple:
     """What makes one copy of a take better than another, whatever year it is filed in (lowest first)."""
-    plays = not c.why or f"unav:{c.pid}:{c.vid}" in held
+    plays = not c.why or f"unavkeep:{c.pid}:{c.vid}" in held
     return (0 if plays else 1, FORM_RANK.get(c.form, 3), 0 if c.audio else 1, _reissue_rank(c), 0 if official(c) else 1, 0 if (c.length or 999) >= 60 else 1)
 
 
@@ -538,7 +538,7 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
     held: set[str] = ctx["holds"]
     plan: Plan = ctx["plan"]
     fixes, reviews = [], []
-    keep_all = any(f"{k}|ok" in held for k in song.keys)
+    keep_all = any(f"{k}|keep" in held for k in song.keys)
     year_ok = any(f"{k}|yearok" in held for k in song.keys)
     for take, copies in song.takes().items():
         vd = year_verdict(ctx["cache"], song, take, copies)
@@ -555,6 +555,11 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
             elif not trusted:
                 if y not in filed:
                     reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {y}, but nothing corroborates it: check before moving", copies, year=int(y), link=vd.get("link")))
+            elif int(y) > min(int(c.year) for c in copies if c.year.isdigit()) and vd.get("agree", 0) < 2:
+                # a later year than you filed it in is where a catalogue that misses the first release would put it: it
+                # takes two catalogues agreeing (Twin Shadow "Shooting Holes", 2010, came back 2011 from one recording)
+                reviews.append(_review(song, take, "later-year", f"{vd['source']} says {y}, later than you filed it, and no second catalogue agrees: check before moving",
+                                       copies, year=int(y), link=vd.get("link")))
             elif earliest_added and int(earliest_added[:4]) < int(y):
                 reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
             elif y not in ctx["playlists"]:
@@ -570,21 +575,23 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
         target = target or keep.year
         why = reasons(keep, ranked[1:]) if len(ranked) > 1 else []
         final_vid, cat, swapped = keep.vid, "", None
-        unav_held = f"unav:{keep.pid}:{keep.vid}" in held
+        unav_held = f"unavkeep:{keep.pid}:{keep.vid}" in held
         if keep.why and not unav_held:
             cand = ctx["replacements"].get(keep.vid)
             if cand is None:
                 plan.needs_replacement.append((song, take, keep))
                 if not opts["replace_unplayable"] or ctx.get("final"):
-                    if opts["remove_unplayable_without_replacement"] and ctx.get("final"):
+                    if opts["remove_unplayable_without_replacement"] and ctx.get("final") and keep.vid in ctx.get("searched", set()):
                         ops = [Op("delete", c.pid, c.year, c.vid, c.item, why=f"will not play: {WHY.get(c.why, c.why)}, and nothing that plays was found") for c in copies]
                         fixes.append(Fix(song.key, song.artist, song.core, take, "dead", ops, keep.ref(), ["no playable upload of this take exists"]))
-                    else:
+                    elif keep.vid in ctx.get("searched", set()):
                         reviews.append(_review(song, take, "no-replacement", f"will not play ({WHY.get(keep.why, keep.why)}) and no playable upload of this take was found", copies))
+                    else:
+                        plan.waiting["unplayable, searched for a replacement on a later night"] += 1
                 continue
             final_vid, cat, swapped = cand.vid, "streamable", cand
             why = [f"the copy filed will not play ({WHY.get(keep.why, keep.why)}): replaced by {cand.title or cand.vid} ({cand.via})"] + why
-        elif not keep.audio and (keep.vtype or keep.facts) and opts["swap_video_for_audio"] and f"unav:{keep.pid}:{keep.vid}" not in held:
+        elif not keep.audio and (keep.vtype or keep.facts) and opts["swap_video_for_audio"] and f"unavkeep:{keep.pid}:{keep.vid}" not in held:
             cand = ctx["audio"].get(keep.vid)
             if cand is None and not ctx.get("final"):
                 plan.needs_audio.append(keep)
@@ -655,7 +662,7 @@ def _close(a: int | None, b: int | None, tol: int) -> bool:
     return a is None or b is None or abs(a - b) <= max(tol, 0.1 * b)
 
 
-def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, deadline: Deadline) -> tuple[dict[str, Candidate], dict[str, Candidate]]:
+def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, deadline: Deadline) -> tuple[dict[str, Candidate], dict[str, Candidate], set[str]]:
     """Replacements for takes with no playable copy and audio tracks for videos: YouTube Music first (free, cached in
     data/cache/counterparts.json with the build's own answers), a Data API search for the rest; every candidate is
     checked with videos.list to play here, embed, and be the same take."""
@@ -712,11 +719,31 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
                 audio[c.vid] = cand
         elif same_recording(_uncredit(cand.title, c.artist), c.title) and _close(f.get("seconds"), c.length, tol):
             repl[c.vid] = cand
-    # the Data API search for takes YouTube Music could not replace (100 units each, within the night's search budget)
-    spent = 0
+    # the Data API search for takes YouTube Music could not replace (100 units each, within the night's search budget).
+    # Its answers are kept (data/cache/counterparts.json, "search:<video>") so a take is searched once and asked again
+    # only after `resolve.counterpart_retry_days`; `searched` is what has really been searched, so only those are
+    # listed as having no replacement — the rest wait for a later night's budget.
+    spent, searched, recheck = 0, set(), []
+    for s, take, c in plan.needs_replacement:
+        row = cache.get(f"search:{c.vid}")
+        if c.vid in repl or not row or U._due(row, 1, utcnow().date(), retry):
+            continue
+        if (row.get("alt") or {}).get("videoId"):
+            recheck.append((c, row["alt"]))
+        else:
+            searched.add(c.vid)
+    if yt and recheck:
+        info = yt.videos([a["videoId"] for _, a in recheck])
+        for c, a in recheck:
+            f = info.get(a["videoId"])
+            if f and not unplayable(f):
+                repl[c.vid] = Candidate(a["videoId"], f["title"], f, "YouTube search")
+            else:
+                searched.discard(c.vid)          # the remembered answer no longer plays: searched again below
+                cache.pop(f"search:{c.vid}", None)
     if yt and opts["replace_unplayable"]:
         for s, take, c in plan.needs_replacement:
-            if c.vid in repl or spent + 101 > int(opts["search_units"]) or deadline.expired:
+            if c.vid in repl or c.vid in searched or spent + 101 > int(opts["search_units"]) or deadline.expired:
                 continue
             q = f"{c.artist} {lookup_title(s, take, [c])}"
             try:
@@ -732,8 +759,12 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
             ok.sort(key=lambda t: (not t[1]["topic"], not re.search(r"vevo|official", t[1]["channel"], re.I), -t[1]["views"]))
             if ok:
                 repl[c.vid] = Candidate(ok[0][0], ok[0][1]["title"], ok[0][1], "YouTube search")
+            else:
+                searched.add(c.vid)
+            cache[f"search:{c.vid}"] = {"seen": today, "at": today, "v": 1, "alt": {"videoId": ok[0][0]} if ok else None}
+        write_json(COUNTERPARTS, cache, compact=True)
     log.info("cleanup: %d audio tracks and %d replacements found for %d videos and %d unplayable takes", len(audio), len(repl), len(plan.needs_audio), len(plan.needs_replacement))
-    return audio, repl
+    return audio, repl, searched
 
 
 def _uncredit(title: str | None, artist: str) -> str:
@@ -829,9 +860,21 @@ def after_writes(copies: list[Copy], reread: dict[str, list[dict]], playlists: d
 
 
 # ------------------------------------------------------------------ the run
+HOLD_RE = re.compile(r"^(?:unavkeep:.*|.*\|(?:keep|yearok))$")
+
+
 def load_holds() -> set[str]:
+    """The curator's own decisions (data/ratings.json → cleanup.holds): "<song>|keep" keep every copy as it is,
+    "<song>|yearok" the year is right as filed, "unavkeep:<playlist>:<video>" keep this row (the video, or a track
+    that will not play). The site's older marks ("|ok", "unav:…") are not decisions: the browser's auto-clean wrote
+    most of them by itself — every original + radio edit marked fine (2,062 on 2026-11-30), every swap noted (6,315) —
+    so they are left out, or they would keep exactly the radio edits the rules remove."""
     data = read_json(RATINGS_PATH, {}) or {}
-    return set(((data.get("cleanup") or {}).get("holds") or []) if isinstance(data, dict) else [])
+    marks = ((data.get("cleanup") or {}).get("holds") or []) if isinstance(data, dict) else []
+    holds = {m for m in marks if isinstance(m, str) and HOLD_RE.match(m)}
+    if len(holds) < len(marks):
+        log.info("cleanup: %d curator holds; %d older automatic marks ignored", len(holds), len(marks) - len(holds))
+    return holds
 
 
 def audit_rows() -> list[dict]:
@@ -949,8 +992,8 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
         http.save()
     ctx = {"holds": holds, "playlists": playlists, "cache": cache, "audio": {}, "replacements": {}}
     first = make_plan(songs, opts, ctx)
-    audio, repl = gather_candidates(first, reader, cfg, opts, deadline)
-    plan = make_plan(songs, opts, {**ctx, "audio": audio, "replacements": repl, "final": True})
+    audio, repl, searched = gather_candidates(first, reader, cfg, opts, deadline)
+    plan = make_plan(songs, opts, {**ctx, "audio": audio, "replacements": repl, "searched": searched, "final": True})
     ledger: list[dict] = read_json(LEDGER_PATH, []) or []
     n0 = len(ledger)
     result = {"done": {}, "writes": 0, "failed": 0, "stopped": "", "touched": []}
