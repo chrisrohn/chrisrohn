@@ -587,6 +587,15 @@ test("the Cleanup tab: the duplicate report, filters, and the bulk button once a
   const ctx = await browser.newContext({ serviceWorkers: "block" });
   await ctx.addInitScript(([hash]) => { localStorage.setItem("id:auth", JSON.stringify({ email: "curator@example.com", name: "Curator", hash })); }, [feed.google.curator_hashes[0]]);
   const page = await ctx.newPage();
+  // the committed report is whatever the last nightly clean-up left: it may hold no "same video twice in a year" at
+  // all (the first real run removed every one, 2026-11-30), so the test brings one of its own for that view
+  const yx = Object.keys(feed.youtube.playlists).filter(k => k < String(new Date().getFullYear())).sort().reverse()[0];
+  await page.route("**/data/duplicates.json", async r => {
+    const j = await (await r.fetch()).json();
+    const e = position => ({ year: yx, playlistId: feed.youtube.playlists[yx], videoId: "twiceVid001", position, title: "Twice", edition: "original", label: "", videoType: "MUSIC_VIDEO_TYPE_ATV" });
+    j.duplicates.unshift({ key: "test-twice", artist: "Test Artist", title: "Twice", kind: "same-video", kinds: ["same-video"], years: [yx], count: 2, uploads: 1, editions: ["original"], entries: [e(3), e(9)] });
+    await r.fulfill({ json: j });
+  });
   const errors = await open(page);
   const tab = page.locator(".tab[data-view=cleanup]");
   await expect(tab).toBeVisible();
@@ -844,6 +853,8 @@ test("Cleanup: auto-clean spends what the Feed leaves of the day's quota — bes
   await page.route("**/data/feed.json", async r => { const j = await (await r.fetch()).json(); Object.assign(j.youtube, { duplicates_count: 4, duplicates_kinds: report.kinds, unavailable_count: 2, video_count: 1 }); await r.fulfill({ json: j }); });
   await page.route("**/data/duplicates.json", r => r.fulfill({ json: report }));
   await page.route("**/data/unavailable.json", r => r.fulfill({ json: unavailable }));
+  // the quota left is this test's own: the committed nightly report's spend for today would count against it
+  await page.route("**/data/cleanup.json", r => r.fulfill({ status: 404, body: "" }));
   const calls = [];
   const held = { [`${P[ya]}|vidE`]: ["PLI-e1", "PLI-e2"], [`${P[ya]}|vidC`]: ["PLI-c1"], [`${P[yb]}|vidC`]: ["PLI-c0"], [`${P[ya]}|vidA`]: ["PLI-a"], [`${P[ya]}|vidV`]: ["PLI-v"], [`${P[yb]}|vidQ`]: ["PLI-q"], [`${P[ya]}|vidD`]: ["PLI-d"] };
   const parse = t => { try { return JSON.parse(t || ""); } catch { return t; } };
