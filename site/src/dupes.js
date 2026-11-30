@@ -83,10 +83,12 @@ export function capMarks(list) {
   if (list.length <= MARKS_CAP) return list;
   if (state.dupes) {
     const live = new Set([...(state.dupes || []).map(d => d.key), ...unavailableRows().map(unavKey)]);
-    list = list.filter(m => /^unavkeep:|\|(?:keep|yearok)$/.test(m) || live.has(m.startsWith("unav:") ? m : m.split("|")[0]));   // the curator's holds are never dropped
+    list = list.filter(m => isHold(m) || live.has(m.startsWith("unav:") ? m : m.split("|")[0]));   // the curator's holds are never dropped
   }
   return list.slice(-MARKS_CAP);
 }
+/** A curator's own decision the nightly clean-up honours: "unavkeep:<playlist>:<video>", "<song>|keep", "<song>|yearok". @param {string} m */
+export const isHold = m => m.startsWith("unavkeep:") || /\|(?:keep|yearok)$/.test(m);
 /** @param {string} m */
 function unmark(m) { state.settings.dupesDone = marks().filter(x => x !== m); persist(); schedulePush(); }
 /** @param {{ playlistId: string, videoId: string }} u */

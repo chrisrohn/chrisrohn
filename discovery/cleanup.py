@@ -860,7 +860,7 @@ def after_writes(copies: list[Copy], reread: dict[str, list[dict]], playlists: d
 
 
 # ------------------------------------------------------------------ the run
-HOLD_RE = re.compile(r"^unavkeep:|\|(?:keep|yearok)$")
+HOLD_RE = re.compile(r"^(?:unavkeep:.*|.*\|(?:keep|yearok))$")
 
 
 def load_holds() -> set[str]:
@@ -871,7 +871,7 @@ def load_holds() -> set[str]:
     so they are left out, or they would keep exactly the radio edits the rules remove."""
     data = read_json(RATINGS_PATH, {}) or {}
     marks = ((data.get("cleanup") or {}).get("holds") or []) if isinstance(data, dict) else []
-    holds = {m for m in marks if isinstance(m, str) and HOLD_RE.search(m)}
+    holds = {m for m in marks if isinstance(m, str) and HOLD_RE.match(m)}
     if len(holds) < len(marks):
         log.info("cleanup: %d curator holds; %d older automatic marks ignored", len(holds), len(marks) - len(holds))
     return holds
