@@ -25,8 +25,8 @@
   <div class="rbar">
     <label class="day"><span class="sr">Session</span><select id="day"></select></label>
     <span class="sbclock num" id="sb-clock" aria-hidden="true"></span>
-    <button type="button" class="chip sensor" id="btn-hr" aria-label="Connect heart-rate sensor"><i></i>HR</button>
-    <button type="button" class="chip sensor" id="btn-csc" aria-label="Connect cadence, speed or power sensor"><i></i>Cad</button>
+    <button type="button" class="chip sensor" id="btn-hr" aria-label="HR: connect heart-rate sensor"><i></i>HR</button>
+    <button type="button" class="chip sensor" id="btn-csc" aria-label="Cad: connect cadence, speed or power sensor"><i></i>Cad</button>
     <button type="button" class="chip sensor" id="btn-trainer" aria-label="Connect smart trainer"><i></i>Trainer</button>
     <span class="chip sensor" id="gps-chip"><i></i>GPS</span>
     <span class="sbbatt num" id="sb-batt" aria-hidden="true"></span>
@@ -91,6 +91,7 @@
       </section>
 
       <div class="rtiles" id="w-tiles" role="group" aria-label="Your fields"></div>
+      <span id="unit-flip-hint" hidden>Tap to switch imperial / metric</span>
 
       <section class="rtiles wxbar" id="wxbar" hidden aria-label="Weather">
         <div class="rtile"><span class="k">Temp</span><span class="v num" id="wx-temp">—</span><span class="s" id="wx-feels"></span></div>

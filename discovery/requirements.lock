@@ -280,7 +280,7 @@ urllib3==2.7.0 \
     --hash=sha256:231e0ec3b63ceb14667c67be60f2f2c40a518cb38b03af60abc813da26505f4c \
     --hash=sha256:9fb4c81ebbb1ce9531cce37674bbc6f1360472bc18ca9a553ede278ef7276897
     # via requests
-ytmusicapi==1.12.3 \
-    --hash=sha256:be81511af7494eec8e5970c56a10e51aada6253246649e4ea6714fd6aeb654ee \
-    --hash=sha256:f65db840907a43ca23b29bd563951a1e390fbe2089d7aa4ddbe2043824b2acd9
+ytmusicapi==1.12.4 \
+    --hash=sha256:6f2dd849f76850c8053cd40ecd7ae26e1195c0874463784a5203158a1ac453b0 \
+    --hash=sha256:bb9e827aba9f9dac956583c9c9bb6de738a810721d449ab9fd4bb58457fd6d59
     # via -r requirements.txt
