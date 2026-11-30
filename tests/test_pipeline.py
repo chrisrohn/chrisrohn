@@ -251,12 +251,12 @@ def test_build_feed_hides_saved_and_skipped(monkeypatch, sandbox):
     assert payload["backfill"] == 1 and payload["backfill_candidates"] == 1
     assert payload["recent_since"] == today.year - cfg["backfill"]["years"] and payload["fresh_playable"] >= 1
     assert all(i["backfill"] is False for i in payload["items"] if i["title"] != "Earlier Single")
-    assert payload["years"][0] >= 2026 and payload["years"][-1] == 1979
+    assert payload["years"][0] >= 2027 and payload["years"][-1] == 1979   # the pinned 2027 playlist is offered before New Year
     assert payload["google"]["client_id"] == "abc.apps.googleusercontent.com"
     assert payload["google"]["curator_hashes"] == [build._email_hash("ChrisRohn@gmail.com")] and "curators" not in payload["google"]
     assert payload["google"]["guests"] is False and "{year}" in payload["google"]["guest_playlist_title_pattern"]
     pls = payload["youtube"]["playlists"]
-    assert pls["2026"] == "PLTW5JZnPjE_q3bQltmawTeCJNF2VfH_dN" and len(pls) == 48   # config ids win over the profile's title matches
+    assert pls["2026"] == "PLTW5JZnPjE_q3bQltmawTeCJNF2VfH_dN" and pls["2027"] == "PLVQbLFClHevw" and len(pls) == 49   # config ids win over the profile's title matches
     assert payload["youtube"]["skipped_playlist_id"] == "PLSKIP" and payload["youtube"]["daily_quota"] == 60000
     assert payload["youtube"]["audio"] == {"audio": len(payload["items"]), "video": 0, "unknown": 0} and payload["youtube"]["video_count"] == 0
     assert payload["picks"][0]["artist"] == "Jungle"
@@ -318,16 +318,16 @@ def test_discover_playlists_via_channel():
         def get_user(self, cid):
             return {"playlists": {"params": "p"}}
         def get_user_playlists(self, cid, params):
-            return [{"title": "2027 Indie Discotheque", "playlistId": "PL2027"}, {"title": "Indie Discotheque – Skipped", "playlistId": "PLSKIP"},
+            return [{"title": "2028 Indie Discotheque", "playlistId": "PL2028"}, {"title": "Indie Discotheque – Skipped", "playlistId": "PLSKIP"},
                     {"title": "Random Mix", "playlistId": "PLX"}, {"title": "2026 Indie Discotheque", "playlistId": "PLDUP"}]
 
     cfg = _cfg()
     cfg["youtube_music"]["channel_id"] = ""          # learn the channel from a playlist's author
     years, skipped, channel = discover_playlists(cfg, FakeYT())
     assert channel == "UC1" and skipped == "PLSKIP"
-    assert years["2027"] == "PL2027"                                        # a new year is found by title
+    assert years["2028"] == "PL2028"                                        # a new year is found by title
     assert years["2026"] == "PLTW5JZnPjE_q3bQltmawTeCJNF2VfH_dN"             # configured id wins over the duplicate
-    assert len(years) == 49 and years["1979"] == "PLTW5JZnPjE_r_8aNRMTx9NT75iYguNwae"  # all 48 pinned years survive
+    assert len(years) == 50 and years["1979"] == "PLTW5JZnPjE_r_8aNRMTx9NT75iYguNwae"  # all 49 pinned years survive
 
 
 def test_resolve_pick():
@@ -500,7 +500,7 @@ def test_discover_playlists_tolerant_titles_and_channel_from_author():
         def get_user(self, cid):
             return {"playlists": {"params": "p"}}
         def get_user_playlists(self, cid, params):
-            return [{"title": "Indie Discotheque 2027", "playlistId": "PL2027"}, {"title": "2028 - indie discotheque", "playlistId": "PL2028"},
+            return [{"title": "Indie Discotheque 2029", "playlistId": "PL2029"}, {"title": "2028 - indie discotheque", "playlistId": "PL2028"},
                     {"title": "1978 Indie Discotheque", "playlistId": "PL1978"}, {"title": "Indie Discotheque favourites", "playlistId": "PLX"}]
 
     cfg = _cfg()
@@ -508,8 +508,8 @@ def test_discover_playlists_tolerant_titles_and_channel_from_author():
     assert channel == cfg["youtube_music"]["channel_id"] == "UCLyRuumpAkAqDKe3nmFZljw"   # configured id wins
     cfg["youtube_music"]["channel_id"] = ""
     assert discover_playlists(cfg, FakeYT())[2] == "UCxyz"                                   # otherwise learned from the author
-    assert years["2027"] == "PL2027" and years["2028"] == "PL2028" and years["1978"] == "PL1978" and "PLX" not in years.values()
-    assert years["1999"] == "PLTW5JZnPjE_rgIDfV4vL5g4EZ3SCc-R_d"             # pinned ids are never overridden by title matches
+    assert years["2029"] == "PL2029" and years["2028"] == "PL2028" and years["1978"] == "PL1978" and "PLX" not in years.values()
+    assert years["1999"] == "PLTW5JZnPjE_rgIDfV4vL5g4EZ3SCc-R_d" and years["2027"] == "PLVQbLFClHevw"   # pinned ids are never overridden by title matches
 
 
 def test_playlist_items_drops_a_row_read_twice_but_keeps_a_song_added_twice():
