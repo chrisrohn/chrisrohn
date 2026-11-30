@@ -270,3 +270,14 @@ def test_the_automatic_runs_only_plan_until_the_first_run_by_hand(box):
     assert report["mode"] == "live" and yt.log and read_json(cleanup.STATE_PATH, {})["armed"] is True
     yt2 = FakeYT(*library())
     assert cleanup.run(_cfg(), yt=yt2, manual=False, force=True)["mode"] == "live"   # from then on the automatic runs write
+
+
+def test_a_plan_only_run_still_reads_and_checks_everything_with_the_sign_in(box):
+    write_json(Y.YEAR_CACHE, {})
+    pl, f = library()
+    yt = FakeYT(pl, f, search={"Flevans": ["d2"]})
+    report = cleanup.run(_cfg(), yt=yt, plan_only=True)
+    assert report["mode"] == "plan" and report["read_live"] is True and not yt.log        # nothing written
+    assert report["library"]["checked"] == report["library"]["rows"] > 0                   # every copy asked about
+    assert any(p["cat"] == "streamable" for p in report["plan"])                           # the search's replacement is in the plan
+    assert report["plan"][0]["cat"] != "dupes" or {p["cat"] for p in report["plan"]} == {"dupes"}   # rare kinds first

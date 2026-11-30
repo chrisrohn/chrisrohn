@@ -653,7 +653,8 @@ cleanup:
   max_removals_per_song: 8        # more removals than this for one take is listed for review, never done unattended
   max_writes_per_run: 600
   ledger_keep: 20000              # data/cleanup_log.json: every write with its reasons (the tab can undo a removal from it)
-  shown: 500                      # changes, plan and review items published in site/data/cleanup.json
+  shown: 500                      # changes and review items published in site/data/cleanup.json
+  plan_shown: 1500                # planned fixes published there: every kind first, the many duplicate cuts last
 
 # ---------- Concerts: who is playing near Detroit (discovery/concerts.py) ----------
 # The Songkick page, rebuilt from open sources: every artist played on Indie Discotheque in the last year (the
