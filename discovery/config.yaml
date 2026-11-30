@@ -647,9 +647,11 @@ cleanup:
   replace_unplayable: true
   remove_unplayable_without_replacement: false   # never lose a song silently: listed for review instead
   swap_video_for_audio: true
-  search_units: 15000             # Data API searches (100 units each, ~150 a night) for replacements YouTube Music cannot name; answers are kept
+  search_units: 10000             # Data API searches (100 units each) for replacements YouTube Music cannot name; YouTube also
+                                  # caps them at ~100 a day for the project (a plan-only run spends them too); answers are kept
   counterpart_lookups: 400        # YouTube Music lookups (no quota) for replacements and audio tracks a night
-  year_lookup_minutes: 20         # catalogue lookups for takes not yet verified under the current rules, a batch a night
+  year_lookup_minutes: 35         # catalogue lookups for takes not yet verified under the current rules, a batch a night
+                                  # (6-15 s each: MusicBrainz, ListenBrainz and Discogs allow about one call a second)
   counterpart_minutes: 8          # YouTube Music lookups (free) for replacements and audio tracks
   search_minutes: 10              # Data API searches for replacements (each step has its own share of the night)
   time_budget_minutes: 65         # the whole job (the workflow times out at 75): reading, the steps above, then the writes

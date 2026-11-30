@@ -69,9 +69,9 @@ DEFAULTS: dict[str, Any] = {
     "replace_unplayable": True,
     "remove_unplayable_without_replacement": False,   # a song is never lost silently: listed for review instead
     "swap_video_for_audio": True,
-    "search_units": 15000,           # Data API search.list (100 units each) for replacements YouTube Music cannot name
+    "search_units": 10000,           # Data API search.list (100 units each; YouTube also caps searches at ~100 a day)
     "counterpart_lookups": 400,      # YouTube Music lookups (free) for replacements and audio tracks a night
-    "year_lookup_minutes": 25,       # catalogue lookups for songs never verified under the current rules
+    "year_lookup_minutes": 35,       # catalogue lookups for takes not yet verified under the current rules (~6-15 s each)
     "replacement_tolerance_seconds": 15,   # a replacement's length may differ from the dead copy's by this or 10%
     "max_removals_per_song": 8,      # more than this for one song is listed for review, not done
     "max_writes_per_run": 600,
@@ -765,6 +765,8 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
                 info = yt.videos(ids)
                 spent += 1
             except (QuotaSpent, YouTubeError) as exc:
+                # YouTube allows the project about 100 searches a day, apart from its unit quota ("Search Queries per
+                # day"); the rest wait for the next night
                 log.warning("cleanup: replacement search stopped: %s", exc)
                 break
             ok = [(i, f) for i, f in info.items() if not unplayable(f) and same_recording(_uncredit(f["title"], c.artist), c.title)
@@ -774,7 +776,9 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
                 repl[c.vid] = Candidate(ok[0][0], ok[0][1]["title"], ok[0][1], "YouTube search")
             else:
                 searched.add(c.vid)
-            cache[f"search:{c.vid}"] = {"seen": today, "at": today, "v": 1, "alt": {"videoId": ok[0][0]} if ok else None}
+            # "r" marks a real search under the current rules: without it a miss counted as never searched and was
+            # searched again every night, spending YouTube's separate search allowance (~100 a day) on the same tracks
+            cache[f"search:{c.vid}"] = {"seen": today, "at": today, "v": 1, "r": U.SEARCH_RULES, "alt": {"videoId": ok[0][0]} if ok else None}
         write_json(COUNTERPARTS, cache, compact=True)
     log.info("cleanup: %d audio tracks and %d replacements found for %d videos and %d unplayable takes", len(audio), len(repl), len(plan.needs_audio), len(plan.needs_replacement))
     return audio, repl, searched
