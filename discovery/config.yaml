@@ -643,6 +643,7 @@ cleanup:
   lookup_every_copy: true         # videos.list on every playlist row every night (≈1 unit per 50 rows, ~560 for the library)
   move_to_verified_year: true
   move_requires: strong           # strong: a recording-level catalogue fact or two catalogues agreeing; "any" also moves on weaker evidence
+  move_to_later_year: false       # a later year than filed is where catalogues missing the first release put a song: asked, never moved
   replace_unplayable: true
   remove_unplayable_without_replacement: false   # never lose a song silently: listed for review instead
   swap_video_for_audio: true

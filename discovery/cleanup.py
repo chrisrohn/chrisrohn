@@ -65,6 +65,7 @@ DEFAULTS: dict[str, Any] = {
     "lookup_every_copy": True,       # videos.list on every row every night: nothing is kept or removed on stale facts
     "move_to_verified_year": True,
     "move_requires": "strong",       # "strong" (years.year_strength) or "any"
+    "move_to_later_year": False,     # a later year than filed is asked about, even with two catalogues agreeing
     "replace_unplayable": True,
     "remove_unplayable_without_replacement": False,   # a song is never lost silently: listed for review instead
     "swap_video_for_audio": True,
@@ -388,8 +389,14 @@ def songs_of(copies: list[Copy]) -> list[Song]:
 
 
 # ------------------------------------------------------------------ years
+# a copy taken from a compilation ("Don't Go (\"Best Of\")") is not the original issue either
+_COMPILATION = re.compile(r"\b(?:best\s+of|greatest\s+hits|the\s+hits|hits\s+collection|collection|anthology|essential|essentials|the\s+singles|singles\s+\d|retrospective|definitive)\b", re.I)
+
+
 def _reissue_rank(c: Copy) -> int:
-    return {"": 0, "weak": 1, "strong": 2}[Y.reissue_of([c.title, c.album]).strength]
+    """0 the original issue, 1 a deluxe / expanded edition or a compilation, 2 a remaster or reissue."""
+    rank = {"": 0, "weak": 1, "strong": 2}[Y.reissue_of([c.title, c.album]).strength]
+    return max(rank, 1 if _COMPILATION.search(f"{c.title} {c.album or ''}") else 0)
 
 
 def lookup_title(song: Song, take: str, copies: list[Copy]) -> str:
@@ -555,10 +562,12 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
             elif not trusted:
                 if y not in filed:
                     reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {y}, but nothing corroborates it: check before moving", copies, year=int(y), link=vd.get("link")))
-            elif int(y) > min(int(c.year) for c in copies if c.year.isdigit()) and vd.get("agree", 0) < 2:
-                # a later year than you filed it in is where a catalogue that misses the first release would put it: it
-                # takes two catalogues agreeing (Twin Shadow "Shooting Holes", 2010, came back 2011 from one recording)
-                reviews.append(_review(song, take, "later-year", f"{vd['source']} says {y}, later than you filed it, and no second catalogue agrees: check before moving",
+            elif int(y) > min(int(c.year) for c in copies if c.year.isdigit()) and (vd.get("agree", 0) < 2 or not opts["move_to_later_year"]):
+                # a later year than you filed it in is where catalogues that miss the first release put it (Twin Shadow
+                # "Shooting Holes", 2010, came back 2011; Röyksopp "Running To The Sea", a 2012 single, 2014 from two
+                # catalogues that list only the album): only the curator knows, so it is asked, never moved unattended
+                agreed = "two catalogues agree" if vd.get("agree", 0) >= 2 else "no second catalogue agrees"
+                reviews.append(_review(song, take, "later-year", f"{vd['source']} says {y}, later than you filed it ({agreed}): check before moving",
                                        copies, year=int(y), link=vd.get("link")))
             elif earliest_added and int(earliest_added[:4]) < int(y):
                 reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
