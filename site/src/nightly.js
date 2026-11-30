@@ -19,7 +19,7 @@ import { mark } from "./dupes.js";
 const LIVE_FOR_MS = 48 * 3600e3;
 /** @type {Record<string, string>} */
 const ISSUE = {
-  "weak-year": "maybe in the wrong year", "year-after-filing": "catalogue year after you filed it", "no-playlist": "no playlist for its year",
+  "weak-year": "maybe in the wrong year", "later-year": "a later year, one catalogue only", "year-after-filing": "catalogue year after you filed it", "no-playlist": "no playlist for its year",
   "no-replacement": "will not play, nothing to replace it", "many-copies": "too many copies to remove unattended", "held-wrong-year": "marked fine, but in the wrong year",
 };
 /** @type {Record<string, string>} */
@@ -74,7 +74,7 @@ function changeHtml(e) {
 }
 /** @param {Review} r */
 function reviewHtml(r) {
-  const yearIssue = r.issue === "weak-year" || r.issue === "year-after-filing" || r.issue === "held-wrong-year";
+  const yearIssue = r.issue === "weak-year" || r.issue === "later-year" || r.issue === "year-after-filing" || r.issue === "held-wrong-year";
   const canMove = yearIssue && r.year && (knownYear(String(r.year)) || state.playlists[String(r.year)]) && r.copies.every(c => c.item);
   return `<div class="dupe" data-nkey="${esc(r.key)}" data-ntake="${esc(r.take)}">
       <div class="dupe-song"><span class="dname"><b>${esc(r.artist)}</b> - ${esc(r.title)}${r.take !== "original" ? ` <span class="muted">(${esc(r.take.replace(/^[a-z]+:/, ""))})</span>` : ""}</span> <span class="flags"><span class="flag ${yearIssue ? "versions" : "dead"}">${esc(ISSUE[r.issue] || r.issue)}</span></span></div>

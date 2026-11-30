@@ -555,6 +555,11 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
             elif not trusted:
                 if y not in filed:
                     reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {y}, but nothing corroborates it: check before moving", copies, year=int(y), link=vd.get("link")))
+            elif int(y) > min(int(c.year) for c in copies if c.year.isdigit()) and vd.get("agree", 0) < 2:
+                # a later year than you filed it in is where a catalogue that misses the first release would put it: it
+                # takes two catalogues agreeing (Twin Shadow "Shooting Holes", 2010, came back 2011 from one recording)
+                reviews.append(_review(song, take, "later-year", f"{vd['source']} says {y}, later than you filed it, and no second catalogue agrees: check before moving",
+                                       copies, year=int(y), link=vd.get("link")))
             elif earliest_added and int(earliest_added[:4]) < int(y):
                 reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
             elif y not in ctx["playlists"]:

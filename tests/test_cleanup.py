@@ -123,7 +123,7 @@ def test_years_take_the_earliest_release_never_the_future_and_remixes_their_own(
     rec = {"releases": [{"date": "2019-05-01", "release-group": {"secondary-types": ["Remix"]}}, {"date": "2021-01-01", "release-group": {}}]}
     assert Y._earliest_from_releases(rec, "remix") == 2019 and Y._earliest_from_releases(rec) == 2021
     assert Y.verdict({"v": 2, "found": {"musicbrainz": 2020}})["current"] is False
-    assert Y.verdict({"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True}
+    assert Y.verdict({"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True, "agree": 1}
 
 
 def library():
@@ -153,7 +153,7 @@ def test_the_nightly_run_keeps_one_good_copy_of_each_take_in_its_verified_year(b
     write_json(Y.YEAR_CACHE, {
         item_key("Roosevelt", "Lovers"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}},
         item_key("X", "Song"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2019}},
-        item_key("X", "Song (Y Remix)"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021}},           # the remix's own year
+        item_key("X", "Song (Y Remix)"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021, "deezer": 2021}},   # the remix's own year (later than filed: two catalogues)
         item_key("Z", "Tune"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz-search": 2020}},              # weak: never moved
     })
     write_json(cleanup.COUNTERPARTS, {"audio:b1": {"seen": "2026-11-28", "at": "2026-11-28", "alt": {"videoId": "b1a", "title": "Casio", "videoType": TOPIC}, "v": 2, "k": "audio"}})
@@ -361,3 +361,14 @@ def test_no_replacement_is_said_only_after_a_search_and_a_search_is_remembered(b
     again = FakeYT(*library(), search={"Flevans": ["d2"]})
     report = cleanup.run(_cfg(), yt=again, plan_only=True, force=True)
     assert again.units < yt.units and any(p["cat"] == "streamable" for p in report["plan"])   # the remembered answer, no new search
+
+
+def test_a_later_year_than_filed_takes_two_catalogues(box):
+    pl = {"PL19": [], "PL20": [row("s1", "t1", "Shooting Holes", "Twin Shadow - Topic", added="2022-01-01T00:00:00Z")], "PL21": []}
+    f = {"t1": facts("Shooting Holes", "Twin Shadow - Topic")}
+    write_json(Y.YEAR_CACHE, {item_key("Twin Shadow", "Shooting Holes"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021}}})
+    report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True)
+    assert [r["issue"] for r in report["review"]] == ["later-year"] and not report["plan"]       # one catalogue: asked, not moved
+    write_json(Y.YEAR_CACHE, {item_key("Twin Shadow", "Shooting Holes"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021, "discogs": 2021}}})
+    report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True, force=True)
+    assert [p["cat"] for p in report["plan"]] == ["moves"]                                         # two agreeing: moved
