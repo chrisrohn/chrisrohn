@@ -123,7 +123,7 @@ def test_years_take_the_earliest_release_never_the_future_and_remixes_their_own(
     rec = {"releases": [{"date": "2019-05-01", "release-group": {"secondary-types": ["Remix"]}}, {"date": "2021-01-01", "release-group": {}}]}
     assert Y._earliest_from_releases(rec, "remix") == 2019 and Y._earliest_from_releases(rec) == 2021
     assert Y.verdict({"v": 2, "found": {"musicbrainz": 2020}})["current"] is False
-    assert Y.verdict({"v": 2, "m": 2, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True}
+    assert Y.verdict({"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True}
 
 
 def library():
@@ -151,10 +151,10 @@ def library():
 
 def test_the_nightly_run_keeps_one_good_copy_of_each_take_in_its_verified_year(box):
     write_json(Y.YEAR_CACHE, {
-        item_key("Roosevelt", "Lovers"): {"v": 2, "m": 2, "found": {"musicbrainz": 2020}},
-        item_key("X", "Song"): {"v": 2, "m": 2, "found": {"musicbrainz": 2019}},
-        item_key("X", "Song (Y Remix)"): {"v": 2, "m": 2, "found": {"musicbrainz": 2021}},           # the remix's own year
-        item_key("Z", "Tune"): {"v": 2, "m": 2, "found": {"musicbrainz-search": 2020}},              # weak: never moved
+        item_key("Roosevelt", "Lovers"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}},
+        item_key("X", "Song"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2019}},
+        item_key("X", "Song (Y Remix)"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021}},           # the remix's own year
+        item_key("Z", "Tune"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz-search": 2020}},              # weak: never moved
     })
     write_json(cleanup.COUNTERPARTS, {"audio:b1": {"seen": "2026-11-28", "at": "2026-11-28", "alt": {"videoId": "b1a", "title": "Casio", "videoType": TOPIC}, "v": 2, "k": "audio"}})
     pl, f = library()
@@ -281,3 +281,29 @@ def test_a_plan_only_run_still_reads_and_checks_everything_with_the_sign_in(box)
     assert report["library"]["checked"] == report["library"]["rows"] > 0                   # every copy asked about
     assert any(p["cat"] == "streamable" for p in report["plan"])                           # the search's replacement is in the plan
     assert report["plan"][0]["cat"] != "dupes" or {p["cat"] for p in report["plan"]} == {"dupes"}   # rare kinds first
+
+
+def test_listenbrainz_is_asked_with_its_token_and_skipped_without_one(monkeypatch):
+    seen = {}
+
+    class Http:
+        def get(self, url, **kw):
+            seen.update(kw.get("headers") or {})
+            return {"artist_credit_name": "Roosevelt", "recording_name": "Lovers", "recording_mbid": "m1"}
+    assert Y.lb_identify(Http(), "Roosevelt", "Lovers")[1] == "matched" and seen["Authorization"] == "Token test-token"
+    monkeypatch.delenv("LISTENBRAINZ_TOKEN")
+    assert Y.lb_identify(Http(), "Roosevelt", "Lovers") == (None, "no token")
+
+
+def test_a_musicbrainz_text_search_alone_is_cross_checked(monkeypatch):
+    asked = []
+    monkeypatch.setattr(Y, "lb_identify", lambda http, a, t: (None, "no token"))
+    monkeypatch.setattr(Y, "mb_search_year", lambda http, a, t: 2025)
+    monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: (asked.append("deezer"), (2025, None))[1])
+    monkeypatch.setattr(Y, "itunes_year", lambda http, a, t: asked.append("itunes") or 2025)
+    monkeypatch.setenv("DISCOGS_TOKEN", "t")
+    monkeypatch.setattr(Y, "discogs_year", lambda http, a, t, tok: asked.append("discogs") or 2025)
+    cfg = util.load_config()
+    entry = Y.lookup_track(None, "Yelle", "On s'envoie en l'air", cfg)
+    assert "deezer" in asked and "discogs" in asked          # the text search is checked by the others
+    assert Y.verdict(entry)["strength"] == "strong" and Y.verdict(entry)["current"]

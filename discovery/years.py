@@ -46,7 +46,7 @@ CACHE_VERSION = 2
 # under 1, a prefix match let "Song (X Remix)" take the original's year and "Song" a remix's. A remix, live take or
 # other recording of its own is asked again when its entry is older; nothing is moved between year playlists on an
 # older entry (discovery/cleanup.py).
-MATCH_VERSION = 2
+MATCH_VERSION = 3   # 3: a MusicBrainz text search alone is cross-checked (Deezer, Discogs, iTunes); ListenBrainz with its token
 # a store's date up to this many years before the catalogue's earliest is the same song's earlier release (the single
 # before the album it is on) and wins; further back it is more likely another song of the same name, and loses
 EARLIER_RELEASE_YEARS = 2
@@ -188,12 +188,18 @@ def lb_identify(http, artist: str, title: str) -> tuple[dict | None, str]:
     """
     import requests
 
+    # ListenBrainz's metadata lookup takes a user token since 2026: every unsigned request came back 401 (35,841 of
+    # 36,552 cached lookups), so the identified-recording link never ran. Without LISTENBRAINZ_TOKEN it is skipped.
+    token = os.environ.get("LISTENBRAINZ_TOKEN", "").strip()
+    if not token:
+        return None, "no token"
+    headers = {"Authorization": f"Token {token}"}
     attempts = [{"artist_name": artist, "recording_name": title, "metadata": "true", "inc": "release"},
                 {"artist_name": artist, "recording_name": title}]            # plain form if the metadata options are refused
     data, status = None, "nomatch"
     for params in attempts:
         try:
-            data = http.get(LB_LOOKUP, params=params)
+            data = http.get(LB_LOOKUP, params=params, headers=headers)
             break
         except requests.HTTPError as exc:
             resp = exc.response
@@ -397,7 +403,9 @@ def lookup_track(http, artist: str, title: str, cfg: dict, reissue: bool = False
         if y:
             entry["found"]["musicbrainz-search"] = y
 
-    need_more = reissue or not any(TRUST[k] >= 3 for k in entry["found"])
+    # a MusicBrainz text search alone is a match on words, not an identified recording: it is cross-checked by the rest
+    # of the chain, so one catalogue agreeing makes it strong and one disagreeing shows the doubt
+    need_more = reissue or not any(k in _RECORDING_LEVEL for k in entry["found"])
     # Deezer is always asked (fast, and it often knows the single a catalogue files under the album's year): the
     # earliest release of the song wins, not the album's (decide: EARLIER_RELEASE_YEARS)
     if need_more or rcfg.get("always_cross_check", True):
@@ -416,7 +424,7 @@ def lookup_track(http, artist: str, title: str, cfg: dict, reissue: bool = False
             entry["found"]["isrc"] = min(iy, entry["found"].get("isrc", iy))
     if isrcs:
         entry["isrc"] = isrcs[0]
-    need_more = reissue or not any(TRUST[k] >= 3 for k in entry["found"])
+    need_more = reissue or not any(k in _RECORDING_LEVEL for k in entry["found"])
     # "fast": stop here — Discogs (1 req/s) and iTunes (20 req/min) are the slow end of the chain, and the catalog has
     # thousands of tracks to get through; the YouTube Music album year covers what this leaves undated
     if rcfg.get("year_chain", "full") == "fast" and not reissue:
@@ -427,7 +435,8 @@ def lookup_track(http, artist: str, title: str, cfg: dict, reissue: bool = False
         y = discogs_year(http, artist, title, token)
         if y:
             entry["found"]["discogs"] = y
-    if reissue or not any(TRUST[k] >= 2 for k in entry["found"]):
+    best = decide_found(entry["found"])[0]
+    if reissue or not best or year_strength(entry["found"], best) != "strong":
         y = itunes_year(http, artist, title)
         if y:
             entry["found"]["itunes"] = y

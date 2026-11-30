@@ -603,7 +603,7 @@ resolve:
   time_budget_minutes: 28       # wall clock shared by YouTube + year lookups; whatever is left over waits for tomorrow (job timeout is 45)
   cache_keep_days: 120          # drop YouTube / year cache entries that no feed item has touched for this long
   discogs: true                 # use Discogs when DISCOGS_TOKEN is set
-  always_cross_check: false     # true = also ask Deezer/ISRC even when MusicBrainz already answered (slower, more evidence)
+  always_cross_check: true      # also ask Deezer/ISRC when MusicBrainz already answered: the single before the album, and a second catalogue to corroborate
 
 # ---------- Music videos: the video side of every song the playlists hold (discovery/videos.py) ----------
 # The year playlists hold audio tracks; many of those songs also have an official video, which YouTube Music pairs

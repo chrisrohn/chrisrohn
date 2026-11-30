@@ -609,7 +609,7 @@ def test_duplicates_get_verified_years_and_their_own_file(monkeypatch):
     from discovery.util import item_key, write_json
 
     # one cross-year duplicate already verified for the feed (cache hit, free), one needing a lookup
-    write_json(years.YEAR_CACHE, {item_key("Roosevelt", "Lovers"): {"v": 2, "m": 2, "found": {"musicbrainz": 2016, "deezer": 2016}}})
+    write_json(years.YEAR_CACHE, {item_key("Roosevelt", "Lovers"): {"v": 2, "m": years.MATCH_VERSION, "found": {"musicbrainz": 2016, "deezer": 2016}}})
     dups = [
         {"key": item_key("Roosevelt", "Lovers"), "artist": "Roosevelt", "title": "Lovers", "kind": "cross-year", "years": ["2017", "2016"], "count": 2, "entries": []},
         {"key": item_key("Bag Raiders", "Shooting Stars"), "artist": "Bag Raiders", "title": "Shooting Stars", "kind": "cross-year", "years": ["2010", "2009"], "count": 2, "entries": []},
