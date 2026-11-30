@@ -648,8 +648,10 @@ cleanup:
   swap_video_for_audio: true
   search_units: 15000             # Data API searches (100 units each, ~150 a night) for replacements YouTube Music cannot name; answers are kept
   counterpart_lookups: 400        # YouTube Music lookups (no quota) for replacements and audio tracks a night
-  year_lookup_minutes: 25         # catalogue lookups for takes not yet verified under the current rules, a batch a night
-  time_budget_minutes: 50         # the whole job (the workflow times out at 60)
+  year_lookup_minutes: 20         # catalogue lookups for takes not yet verified under the current rules, a batch a night
+  counterpart_minutes: 8          # YouTube Music lookups (free) for replacements and audio tracks
+  search_minutes: 10              # Data API searches for replacements (each step has its own share of the night)
+  time_budget_minutes: 65         # the whole job (the workflow times out at 75): reading, the steps above, then the writes
   replacement_tolerance_seconds: 15   # a replacement's length may differ from the dead copy's by this, or 10%
   max_removals_per_song: 8        # more removals than this for one take is listed for review, never done unattended
   max_writes_per_run: 600

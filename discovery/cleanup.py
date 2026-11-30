@@ -670,6 +670,10 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
 
     cache: dict[str, Any] = read_json(COUNTERPARTS, {})
     today = utcnow().date().isoformat()
+    # each step its own share of the night, so the slow year lookups before them can never leave them none
+    # (2026-11-30: the run's clock was spent before the first search, and 394 dead tracks waited)
+    ytm_until = Deadline(float(opts.get("counterpart_minutes") or 8))
+    search_until = Deadline(float(opts.get("search_minutes") or 10))
     want: dict[str, tuple[str, Copy, Song | None]] = {}
     for c in plan.needs_audio:
         want.setdefault(f"audio:{c.vid}", ("audio", c, None))
@@ -686,7 +690,7 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
             ytm = None
             log.warning("cleanup: ytmusicapi is not installed; replacements come from the cache and the Data API search only")
         for k, (kind, c, _s) in todo if ytm else []:
-            if deadline.expired:
+            if deadline.expired or ytm_until.expired:
                 break
             try:
                 alt = (U.audio_side(ytm, {"videoId": c.vid, "artist": c.artist, "title": c.title, "album": c.album, "videoType": c.vtype}) if kind == "audio"
@@ -743,7 +747,7 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
                 cache.pop(f"search:{c.vid}", None)
     if yt and opts["replace_unplayable"]:
         for s, take, c in plan.needs_replacement:
-            if c.vid in repl or c.vid in searched or spent + 101 > int(opts["search_units"]) or deadline.expired:
+            if c.vid in repl or c.vid in searched or spent + 101 > int(opts["search_units"]) or deadline.expired or search_until.expired:
                 continue
             q = f"{c.artist} {lookup_title(s, take, [c])}"
             try:

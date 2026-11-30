@@ -765,7 +765,8 @@ test("Cleanup: a song's copies can be looked up, played in place, kept, removed 
 
 test("Cleanup: an extra copy YouTube does not hold is confirmed against the whole playlist, then cleared; one the quick lookup missed is still removed", async ({ browser }) => {
   const feed = await fetch("http://127.0.0.1:8765/data/feed.json").then(r => r.json());
-  const y = Object.keys(feed.youtube.playlists).sort().reverse()[1]; const pid = feed.youtube.playlists[y];   // not this year's: the Feed reads that one by itself
+  // not this year's (the Feed reads that one by itself), and not next year's either once that is pinned (2027 was, 2026-11-30)
+  const y = Object.keys(feed.youtube.playlists).filter(k => k < String(new Date().getFullYear())).sort().reverse()[0]; const pid = feed.youtube.playlists[y];
   const e = (vid, position) => ({ year: y, playlistId: pid, videoId: vid, position, title: vid, edition: "original", label: "", videoType: "MUSIC_VIDEO_TYPE_ATV" });
   // ghost: the build read one playlist item twice; hidden: really added twice, but the videoId lookup answers with one
   const report = { version: 2, checked_at: new Date().toISOString(), count: 2, kinds: { "same-video": 2 }, duplicates: [

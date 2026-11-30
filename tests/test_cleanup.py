@@ -341,11 +341,21 @@ def test_a_discogs_year_carries_its_page_for_the_attribution(monkeypatch):
 
     class Http:
         def get(self, url, **kw):
-            seen.update(kw.get("headers") or {}); seen["params"] = kw.get("params")
-            return {"results": [{"title": "Lifelike - Discopolis", "year": "2006", "uri": "/master/123-Lifelike-Discopolis"},
-                                {"title": "Lifelike - Discopolis", "year": "2009", "uri": "/master/456"}]}
-    assert Y.discogs_master(Http(), "Lifelike", "Discopolis", "tok") == (2006, "https://www.discogs.com/master/123-Lifelike-Discopolis")
+            seen.update(kw.get("headers") or {})
+            if "/masters/" in url:
+                return {"tracklist": [{"title": "Discopolis"}]} if url.endswith("/456") else {"tracklist": [{"title": "Something Else"}]}
+            seen["params"] = kw.get("params")
+            return {"results": [{"title": "Lifelike - Discopolis", "year": "2004", "id": 123, "uri": "/master/123-Lifelike-Early-EP"},   # no such track on it
+                                {"title": "Lifelike - Discopolis", "year": "2006", "id": 456, "uri": "/master/456-Lifelike-Discopolis"}]}
+    # the 2004 master the search offered does not hold the track: the earliest master that does is the answer
+    assert Y.discogs_master(Http(), "Lifelike", "Discopolis", "tok") == (2006, "https://www.discogs.com/master/456-Lifelike-Discopolis")
     assert seen["Authorization"] == "Discogs token=tok" and "token" not in seen["params"]   # the token never in the URL
+
+
+def test_a_remix_is_dated_by_its_own_releases_not_its_release_groups_first_date():
+    rec = {"releases": [{"date": "2023-05-01", "release-group": {"first-release-date": "2007-01-01", "secondary-types": []}}]}
+    assert Y._earliest_from_releases(rec, "remix") == 2023          # the Prospa remix on a new edition of the 2007 single
+    assert Y._earliest_from_releases(rec) == 2007                   # the original: its group's first issue counts
 
 
 def test_no_replacement_is_said_only_after_a_search_and_a_search_is_remembered(box):

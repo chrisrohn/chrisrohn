@@ -382,9 +382,11 @@ def test_verify_years_identifier_chain(monkeypatch):
                 return {"release_date": "2019-02-02", "record_type": "album"}
             if url.endswith("/album/78"):
                 return {"release_date": "2014-04-14", "record_type": "album"}
+            if "discogs.com/masters/" in url:                    # the master's tracklist confirms the track is on it
+                return {"tracklist": [{"title": "Strangers"}, {"title": "I Should've Guessed"}]} if url.endswith("/71") else {"tracklist": []}
             if "discogs.com" in url:
                 if p["artist"] == "RAC":
-                    return {"results": [{"title": "RAC - Strangers", "year": "2014", "type": "master"}, {"title": "Someone Else - X", "year": "1980"}]}
+                    return {"results": [{"title": "RAC - Strangers", "year": "2014", "type": "master", "id": 71}, {"title": "Someone Else - X", "year": "1980", "id": 72}]}
                 return {"results": []}
             if "itunes" in url:
                 if "Someone" in p["term"]:
@@ -2528,8 +2530,10 @@ def test_verify_years_looks_reissues_up_under_the_base_title_through_the_whole_c
                 return {"recordings": []}
             if "deezer.com/search" in url:
                 return {"data": []}
+            if urlparse(url).hostname == "api.discogs.com" and "/masters/" in url:
+                return {"tracklist": [{"title": "Don't Argue"}]}
             if urlparse(url).hostname == "api.discogs.com":
-                return {"results": [{"title": "Cabaret Voltaire - Don't Argue", "year": "1987"}]} if p["track"] == "Don't Argue" else {"results": []}
+                return {"results": [{"title": "Cabaret Voltaire - Don't Argue", "year": "1987", "id": 5}]} if p["track"] == "Don't Argue" else {"results": []}
             if "itunes" in url:
                 return {"results": []}
             return {}

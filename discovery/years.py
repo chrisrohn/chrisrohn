@@ -46,7 +46,9 @@ CACHE_VERSION = 2
 # under 1, a prefix match let "Song (X Remix)" take the original's year and "Song" a remix's. A remix, live take or
 # other recording of its own is asked again when its entry is older; nothing is moved between year playlists on an
 # older entry (discovery/cleanup.py).
-MATCH_VERSION = 3   # 3: a MusicBrainz text search alone is cross-checked (Deezer, Discogs, iTunes); ListenBrainz with its token
+MATCH_VERSION = 4   # 3: a MusicBrainz text search alone is cross-checked (Deezer, Discogs, iTunes); ListenBrainz with its token.
+                    # 4: a remix or live take dated by its own releases, never its release group's first date; a Discogs
+                    #    master counted only when its tracklist holds the track
 # a store's date up to this many years before the catalogue's earliest is the same song's earlier release (the single
 # before the album it is on) and wins; further back it is more likely another song of the same name, and loses
 EARLIER_RELEASE_YEARS = 2
@@ -233,7 +235,10 @@ def _earliest_from_releases(rec: dict, own: str = "") -> int | None:
         rg = rel.get("release-group") or {}
         if {str(x).lower() for x in (rg.get("secondary-types") or [])} & exclude:
             continue
-        for d in (rel.get("date"), rg.get("first-release-date")):
+        # a release group's first date is the group's, not this recording's: a 2023 remix added to a new edition of the
+        # 2007 single sits in a group first released in 2007 (Armand Van Helden "I Want Your Soul (Prospa Remix)" came
+        # back 2007). A take of its own is dated by its releases alone; the original also by its group's first issue.
+        for d in ((rel.get("date"),) if own else (rel.get("date"), rg.get("first-release-date"))):
             y = year_of(d)
             if y:
                 years.append(y)
@@ -342,6 +347,8 @@ def isrc_year(isrc: str | None) -> int | None:
 
 # ---------------------------------------------------------------- 4. Discogs master year
 DISCOGS_SITE = "https://www.discogs.com"
+DISCOGS_API = "https://api.discogs.com"
+DISCOGS_CHECKS = 4    # masters whose tracklist is read to confirm the track is on them (1 request each, 60 a minute)
 
 
 def discogs_master(http, artist: str, title: str, token: str) -> tuple[int | None, str | None]:
@@ -356,14 +363,25 @@ def discogs_master(http, artist: str, title: str, token: str) -> tuple[int | Non
         return None, None
     ours = _names(artist)
     best: tuple[int, str | None] | None = None
-    for r in data.get("results") or []:
+    checked = 0
+    # the search matches tracks loosely ("Live Again" found a 2007 Chemical Brothers master without it): a master
+    # counts only once its own tracklist holds this very take (same_recording), read from the master itself
+    for r in sorted(data.get("results") or [], key=lambda r: year_of(r.get("year")) or 9999):
         head = (r.get("title") or "").split(" - ", 1)[0]
-        if not _artist_ok(head, ours):
-            continue
         y = year_of(r.get("year"))
-        if y and (best is None or y < best[0]):
-            uri = r.get("uri") or ""
-            best = (y, (DISCOGS_SITE + uri) if uri.startswith("/") else (uri if uri.startswith("https://") else None))
+        if not y or not _artist_ok(head, ours) or (best and y >= best[0]) or not r.get("id") or checked >= DISCOGS_CHECKS:
+            continue
+        checked += 1
+        try:
+            master = http.get(f"{DISCOGS_API}/masters/{r['id']}", headers={"Authorization": f"Discogs token={token}"})
+        except Exception as exc:  # noqa: BLE001
+            log.debug("discogs master %s failed: %s", r.get("id"), exc)
+            continue
+        if not any(_title_ok(t.get("title"), title) for t in (master or {}).get("tracklist") or [] if isinstance(t, dict)):
+            continue
+        uri = r.get("uri") or ""
+        best = (y, (DISCOGS_SITE + uri) if uri.startswith("/") else (uri if uri.startswith("https://") else None))
+        break   # sorted by year: the first confirmed master is the earliest
     return best if best else (None, None)
 
 
