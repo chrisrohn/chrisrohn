@@ -22,6 +22,7 @@ youtube_music:
   # Every '<year> | Indie Discotheque' playlist (collaborative, owned by @indiedisco). Configured IDs always win; the
   # build still lists the channel's public playlists to pick up any year added later and the Skipped playlist.
   playlists:
+    "2027": PLVQbLFClHevw
     "2026": PLTW5JZnPjE_q3bQltmawTeCJNF2VfH_dN
     "2025": PLTW5JZnPjE_onNAnNNGWFyek1iTfsdSrS
     "2024": PLTW5JZnPjE_pezZ1Xi92GmMvNM_mMLlvJ

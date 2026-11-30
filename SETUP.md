@@ -97,7 +97,7 @@ browser and expire with the feed. Listening, filtering and playback cost nothing
 **Optional – skips on YouTube too:** switch on **⚙ → Also file skips into the Skipped playlist** if you rate from
 several devices and want skips shared. The first skip then creates an unlisted `Indie Discotheque – Skipped`
 playlist and shows its ID; paste it into `config.yaml` → `youtube_music.skipped_playlist_id` so the daily build
-can read it (unlisted playlists aren't discoverable by title). All 48 year playlists (1979–2026) are pinned by ID in
+can read it (unlisted playlists aren't discoverable by title). All 49 year playlists (1979–2027) are pinned by ID in
 `youtube_music.playlists`; when you create a new year's playlist, add its ID there (the build also finds it by title).
 **Release years (original, not reissue):** the build identifies each track as a *recording* before asking for dates,
 so the answer is consistent instead of depending on how a blog spelled the title:

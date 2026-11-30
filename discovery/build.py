@@ -478,7 +478,9 @@ def _feed_health() -> dict:
 def _year_range(cfg: dict) -> list[int]:
     ycfg = cfg.get("youtube_music") or {}
     lo = int(ycfg.get("first_year", 1979))
-    hi = max(date.today().year, int(ycfg.get("last_year", date.today().year)))
+    # a pinned year ahead of the calendar (next year's playlist made in December) is offered as soon as it exists
+    pinned = [int(y) for y in (ycfg.get("playlists") or {}) if str(y).isdigit()]
+    hi = max([date.today().year, int(ycfg.get("last_year", date.today().year)), *pinned])
     return list(range(hi, lo - 1, -1))
 
 
