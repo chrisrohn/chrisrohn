@@ -2359,7 +2359,7 @@
       const el = document.createElement(f.flip && cls === "w" ? "button" : "div");
       el.className = `rtile${f.flip && cls === "w" ? " unit-flip" : ""}`;
       el.dataset.f = f.id;
-      if (el instanceof HTMLButtonElement) { el.type = "button"; el.setAttribute("aria-label", `${label(f)}; tap to switch imperial / metric`); }
+      if (el instanceof HTMLButtonElement) { el.type = "button"; el.setAttribute("aria-describedby", "unit-flip-hint"); }   // named by what it shows (WCAG 2.5.3), the action as its description
       const k = document.createElement("span"), v = document.createElement("span");
       k.className = "k"; v.className = "v num"; v.textContent = "—";
       if (!used.has(id)) { v.id = id; used.add(id); }
