@@ -29,7 +29,7 @@ CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
 
 USER_AGENT = os.environ.get(
     "DISCOVERY_USER_AGENT",
-    "ChrisRohnNewMusic/1.0 (+https://chrisrohn.com; new-music discovery feed)",
+    "ChrisRohnNewMusic/1.0 ( https://chrisrohn.com )",   # MetaBrainz's required form: Application/<version> ( contact-url )
 )
 # Blog CMSs and their CDNs (WordPress hosts, Cloudflare bot rules) answer 403/415 to unknown agents but serve RSS to
 # browsers. Catalogue APIs (MusicBrainz, ListenBrainz, Discogs) get the honest USER_AGENT above, as they require.
@@ -418,8 +418,8 @@ class Http:
         self._lock = threading.Lock()
         self.min_interval: dict[str, float] = {
             "musicbrainz.org": 1.05,
-            "api.listenbrainz.org": 0.35,
-            "labs.api.listenbrainz.org": 0.35,
+            "api.listenbrainz.org": 1.05,        # ListenBrainz allows one call a second per client
+            "labs.api.listenbrainz.org": 1.05,
             "ws.audioscrobbler.com": 0.25,
             "api.deezer.com": 0.25,
             "bandcamp.com": 1.0,
@@ -446,6 +446,19 @@ class Http:
         wait = slot - now
         if wait > 0:
             time.sleep(wait)
+
+    def _respect_rate_headers(self, host: str, resp) -> None:
+        """MetaBrainz (ListenBrainz, MusicBrainz) say how many calls are left in the window and when it resets: with
+        none left, the next call to that host waits for the reset instead of being refused."""
+        try:
+            left = int(resp.headers.get("X-RateLimit-Remaining", "1"))
+            reset_in = float(resp.headers.get("X-RateLimit-Reset-In", "0"))
+        except (TypeError, ValueError):
+            return
+        if left <= 0 and reset_in > 0:
+            with self._lock:
+                self._last_call[host] = max(self._last_call.get(host, 0.0), time.monotonic() + min(reset_in, 60) - self.min_interval.get(host, 0.1))
+            log.info("%s: rate-limit window used up; next call in %.0fs", host, reset_in)
 
     def _slow_down(self, host: str) -> None:
         """Widen the gap between this host's requests for the rest of the run, after it refused one for rate."""
@@ -490,6 +503,9 @@ class Http:
             else:
                 prior = None
         host = requests.utils.urlparse(url).hostname or ""
+        lb_token = os.environ.get("LISTENBRAINZ_TOKEN", "").strip()
+        if lb_token and (host == "listenbrainz.org" or host.endswith(".listenbrainz.org")) and not (headers or {}).get("Authorization"):
+            headers = {**(headers or {}), "Authorization": f"Token {lb_token}"}   # every ListenBrainz call: higher limits with it
         backoff = 2.0
         for attempt in range(retries + 1):
             self._throttle(host)
@@ -502,12 +518,14 @@ class Http:
                 time.sleep(backoff)
                 backoff *= 2
                 continue
+            self._respect_rate_headers(host, resp)
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
                 # A server asking for 0 seconds (MusicBrainz answers 503 with Retry-After: 0 when it is over its
                 # rate limit, as does any host whose Retry-After date has already passed) is not inviting an
                 # immediate retry: our own exponential backoff is the floor, so the three retries can never burn
                 # themselves in a second and leave the lookup failed.
-                wait = min(max(parse_retry_after(resp.headers.get("Retry-After"), backoff), backoff), 30)
+                asked = resp.headers.get("X-RateLimit-Reset-In") or resp.headers.get("Retry-After")
+                wait = min(max(parse_retry_after(asked, backoff), backoff), 30)
                 if resp.status_code in (429, 503):
                     self._slow_down(host)
                 log.warning("%s %s -> %s; retrying in %.1fs", method, url, resp.status_code, wait)

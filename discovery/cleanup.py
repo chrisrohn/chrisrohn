@@ -76,10 +76,12 @@ DEFAULTS: dict[str, Any] = {
     "max_writes_per_run": 600,
     "ledger_keep": 20000,
     "shown": 500,                    # changes and review items written to site/data/cleanup.json
+    "plan_shown": 1500,              # planned fixes written there (every kind first, the many duplicate cuts last)
 }
 WHY = {"deleted": "deleted from YouTube", "private": "private", "rejected": "upload rejected", "blocked": "blocked in the region",
        "embed": "the uploader does not allow it to play on other sites", "age": "age-restricted (will not play embedded)", "greyed": "greyed out on YouTube Music"}
 CATS = ("trim", "dupes", "audio", "streamable", "moves", "dead")
+SHOW_ORDER = ("moves", "streamable", "audio", "dead", "trim", "dupes")   # the plan as published: the rare kinds first, so every kind is seen
 CAT_NAME = {"trim": "extra copies trimmed", "dupes": "songs cut to one copy of each take", "audio": "videos swapped for the audio track",
             "streamable": "unplayable tracks swapped for a playable upload", "moves": "songs moved to their verified year", "dead": "unplayable tracks removed"}
 
@@ -405,8 +407,11 @@ def year_key(song: Song, take: str, copies: list[Copy]) -> str:
 
 def year_verdict(cache: dict, song: Song, take: str, copies: list[Copy]) -> dict:
     ri = Y.reissue_of([song.core] + [x for c in copies for x in (c.title, c.album)]) if take == "original" else None
-    vd = Y.verdict(cache.get(year_key(song, take, copies)), ri)
+    entry = cache.get(year_key(song, take, copies)) or {}
+    vd = Y.verdict(entry, ri)
     vd["source"] = Y.LABEL.get(vd["source"], vd["source"]) if vd["source"] else None
+    if entry.get("discogs_url") and (entry.get("found") or {}).get("discogs"):
+        vd["link"] = entry["discogs_url"]          # shown as "Data provided by Discogs" (its API terms)
     return vd
 
 
@@ -523,6 +528,7 @@ class Plan:
 
 
 def _review(song: Song, take: str, issue: str, detail: str, copies: list[Copy], **extra) -> dict:
+    extra = {k: v for k, v in extra.items() if v is not None}
     return {"key": song.key, "artist": song.artist, "title": song.core, "take": take, "issue": issue, "detail": detail, "copies": [c.ref() for c in copies], **extra}
 
 
@@ -548,16 +554,16 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
                 plan.waiting["year re-check under the current rules"] += 1
             elif not trusted:
                 if y not in filed:
-                    reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {y}, but nothing corroborates it: check before moving", copies, year=int(y)))
+                    reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {y}, but nothing corroborates it: check before moving", copies, year=int(y), link=vd.get("link")))
             elif earliest_added and int(earliest_added[:4]) < int(y):
-                reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y)))
+                reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
             elif y not in ctx["playlists"]:
-                reviews.append(_review(song, take, "no-playlist", f"verified {y} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y)))
+                reviews.append(_review(song, take, "no-playlist", f"verified {y} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y), link=vd.get("link")))
             elif opts["move_to_verified_year"]:
                 target, move_note = y, f"filed in {y}: {'its own release' if take != 'original' else 'the earliest release of the song'} ({vd['source']}, {vd['strength']})"
         if keep_all:
             if target:
-                reviews.append(_review(song, take, "held-wrong-year", f"marked fine as it is, but filed outside {target}, its verified year ({vd['source']})", copies, year=int(target)))
+                reviews.append(_review(song, take, "held-wrong-year", f"marked fine as it is, but filed outside {target}, its verified year ({vd['source']})", copies, year=int(target), link=vd.get("link")))
             continue
         ranked = sorted(copies, key=lambda c: rank(c, target or c.year, held))
         keep = ranked[0]
@@ -628,7 +634,8 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
         if move_note and move_note not in why:
             why.append(move_note)
         fixes.append(Fix(song.key, song.artist, song.core, take, cat, ops, {**keep.ref(), "videoId": final_vid, "year": target,
-                                                                            "replacement": swapped.title if swapped else None}, why))
+                                                                            "replacement": swapped.title if swapped else None,
+                                                                            **({"link": vd["link"]} if move_note and vd.get("link") else {})}, why))
     return fixes, reviews
 
 
@@ -902,8 +909,11 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
     armed = bool(state.get("armed"))
     if sign_in == "ok" and not plan_only and not manual and not armed:
         log.info("cleanup: signed in, but not started yet — automatic runs only plan until Actions → Cleanup is run once by hand")
-    if sign_in != "ok" or plan_only or (not manual and not armed):
-        yt = None          # plan only: asked for, not started by hand yet, or the sign-in is missing, refused or for another channel
+    # a working sign-in always reads (the playlists as they are, every video checked, replacements searched): a plan
+    # made from it is the plan a writing night would carry out. It writes only when that is allowed: not plan only,
+    # started by hand or armed by an earlier run by hand
+    reader = yt if sign_in == "ok" else None
+    yt = reader if reader and not plan_only and (manual or armed) else None
     if yt and state.get("last_day") == today and not force:
         log.info("cleanup: already ran for %s (Pacific quota day); --force runs it again", today)
         return {}
@@ -913,8 +923,8 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
     holds = load_holds()
     mode = "live" if yt else "plan"
     try:
-        copies = library_live(yt, playlists, profile) if yt else library_from_scan(profile)
-        if not yt:
+        copies = library_live(reader, playlists, profile) if reader else library_from_scan(profile)
+        if not reader:
             have = {(c.pid, c.vid): c for c in copies}
             for u in audit_rows():
                 k = (str(u.get("playlistId")), str(u["videoId"]))
@@ -923,8 +933,8 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
                 else:
                     copies.append(Copy(str(u.get("year") or ""), k[0], k[1], None, int(u.get("position") or 0), u.get("artist") or "", u.get("title") or "",
                                        flag=str(u.get("why") or "dead")))
-        if yt and opts["lookup_every_copy"]:
-            facts = yt.videos([c.vid for c in copies])
+        if reader and opts["lookup_every_copy"]:
+            facts = reader.videos([c.vid for c in copies])
             for c in copies:
                 c.facts = facts.get(c.vid)
     except (QuotaSpent, YouTubeError) as exc:
@@ -939,7 +949,7 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
         http.save()
     ctx = {"holds": holds, "playlists": playlists, "cache": cache, "audio": {}, "replacements": {}}
     first = make_plan(songs, opts, ctx)
-    audio, repl = gather_candidates(first, yt, cfg, opts, deadline)
+    audio, repl = gather_candidates(first, reader, cfg, opts, deadline)
     plan = make_plan(songs, opts, {**ctx, "audio": audio, "replacements": repl, "final": True})
     ledger: list[dict] = read_json(LEDGER_PATH, []) or []
     n0 = len(ledger)
@@ -956,14 +966,14 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
             write_json(LEDGER_PATH, ledger[-int(opts["ledger_keep"]):], compact=True)
         state.update({"last_day": today, "last_at": utcnow().isoformat(), "units": yt.units, "armed": True})
         write_json(STATE_PATH, state)
-    counts = refresh_reports(profile, copies, cfg) if yt else {}
+    counts = refresh_reports(profile, copies, cfg) if reader else {}   # the tab's reports from tonight's reading
     pending: dict[str, int] = defaultdict(int)
     done_keys = {(e.get("key"), e.get("take")) for e in ledger[n0:]}
     for f in plan.fixes:
         if (f.key, f.take) not in done_keys:
             pending[f.cat] += 1
     report = {
-        "version": 1, "generated_at": utcnow().isoformat(), "day": today, "mode": mode, "sign_in": sign_in, "channel": state.get("channel_name"), "armed": bool(state.get("armed")), "units": yt.units if yt else 0, "budget": int(opts["units_per_run"]),
+        "version": 1, "generated_at": utcnow().isoformat(), "day": today, "mode": mode, "sign_in": sign_in, "channel": state.get("channel_name"), "armed": bool(state.get("armed")), "read_live": reader is not None, "units": reader.units if reader else 0, "budget": int(opts["units_per_run"]),
         "library": {"rows": len(copies), "songs": len(songs), "takes": sum(len(s.takes()) for s in songs), "checked": sum(1 for c in copies if c.facts is not None),
                     "unplayable": sum(1 for c in copies if c.why), "videos": sum(1 for c in copies if not c.audio)},
         "years": {"looked_tonight": looked, "verified": sum(1 for s in songs for t, cs in s.takes().items() if year_verdict(cache, s, t, cs)["current"])},
@@ -971,9 +981,10 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
         "unconfirmed": bad[:50], "pending": dict(pending), "waiting": dict(plan.waiting),
         "categories": CAT_NAME, "holds": len(holds), "after": counts,
         "changes": [e for e in ledger[n0:]][-int(opts["shown"]):] if yt else [],
+        "plan_counts": dict(pending),
         "plan": [{"key": f.key, "artist": f.artist, "title": f.title, "take": f.take, "cat": f.cat, "units": f.units, "keep": f.keep, "why": f.why,
                   "ops": [{"op": o.kind, "year": o.year, "videoId": o.vid, "why": o.why} for o in f.ops]}
-                 for f in plan.fixes if (f.key, f.take) not in done_keys][: int(opts["shown"])],
+                 for f in sorted(plan.fixes, key=lambda f: SHOW_ORDER.index(f.cat)) if (f.key, f.take) not in done_keys][: int(opts["plan_shown"])],
         "review": plan.review[: int(opts["shown"])], "review_count": len(plan.review),
         "recent": [e for e in ledger if e.get("op") in ("insert", "delete")][-int(opts["shown"]):],
     }

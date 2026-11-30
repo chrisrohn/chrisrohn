@@ -99,7 +99,8 @@ export interface Dupe {
   key: string; artist: string; title: string; kind: string; kinds?: string[]; years: string[]; count: number; uploads?: number; editions?: string[];
   entries: DupeEntry[]; verified_year?: number; verified_source?: string;
   verified_strength?: string;    // "strong": a recording-level catalogue fact or two catalogues agreeing (discovery/years.py year_strength)
-  verified_current?: boolean;    // found under the current matching rules (a remix never borrows the original's year)
+  verified_current?: boolean;
+  verified_link?: string;        // the Discogs master the year comes from: shown as "Data provided by Discogs" (its API terms)    // found under the current matching rules (a remix never borrows the original's year)
   variation_years?: Record<string, { year: number; strength: string; current: boolean }>;   // each remix / live take dated as itself
   videoId?: string;   // version 1 reports: one item per video
   live?: boolean;     // built by the tab's own scan of a playlist, not by the daily build
@@ -111,8 +112,8 @@ export interface VideoInfo { title: string; channel: string; topic: boolean; sec
 export interface AutoCleanOpts { lookup: boolean; extra: boolean; dupes: boolean; audio: boolean; streamable: boolean; moves: boolean; dead: boolean }
 /** The nightly clean-up's report (site/data/cleanup.json, discovery/cleanup.py). */
 export interface NightlyOp { op: string; year: string; videoId: string; why: string; playlistId?: string; item?: string | null; at?: string; key?: string; artist?: string; title?: string; take?: string; cat?: string }
-export interface NightlyCopy { year: string; playlistId: string; videoId: string; item: string | null; title: string; take: string; form: string; audio: boolean; why: string | null; seconds: number | null }
-export interface NightlyReview { key: string; artist: string; title: string; take: string; issue: string; detail: string; copies: NightlyCopy[]; year?: number }
+export interface NightlyCopy { year: string; playlistId: string; videoId: string; item: string | null; title: string; take: string; form: string; audio: boolean; why: string | null; seconds: number | null; link?: string }
+export interface NightlyReview { key: string; artist: string; title: string; take: string; issue: string; detail: string; copies: NightlyCopy[]; year?: number; link?: string }
 export interface Nightly {
   version: number; generated_at: string; day: string; mode: "live" | "plan"; units: number; budget: number;
   sign_in?: string;    // "ok", "not set up", "refused: …" or "wrong channel: …"

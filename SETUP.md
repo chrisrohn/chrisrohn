@@ -34,7 +34,11 @@ always means the YouTube Music library playlists, `<year> | Indie Discotheque`, 
 4. **Settings → Secrets and variables → Actions → New repository secret**: `LASTFM_API_KEY` from
    https://www.last.fm/api/account/create (instant, free, any app name). Optional but recommended: `DISCOGS_TOKEN`
    from a free Discogs account (Settings → Developers → Generate new token) — Discogs master years are the
-   strongest source for original release dates of disco/electronic records. For the Concerts tab (all optional,
+   strongest source for original release dates of disco/electronic records. Recommended too: `LISTENBRAINZ_TOKEN`
+   from a free ListenBrainz account (listenbrainz.org → sign in with a MusicBrainz account → *Settings* → copy the
+   **User token**) — the year chain identifies each recording through ListenBrainz before asking MusicBrainz for
+   its earliest release, and ListenBrainz answers that only with a token. Without these two, years rest mostly on a
+   MusicBrainz text search, and the Cleanup tab lists far more of them as "weak" for you to decide. For the Concerts tab (all optional,
    each one another listing; all free but JamBase): `BANDSINTOWN_APP_ID`, `TICKETMASTER_API_KEY`,
    `SEATGEEK_CLIENT_ID`, `EDMTRAIN_API_KEY`, and `JAMBASE_API_KEY` on its metered free tier — see *Concerts* below.
 5. **Actions → Discover → Run workflow.** Afterwards: merging a change to `site/` publishes in about a minute

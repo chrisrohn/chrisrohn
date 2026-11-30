@@ -123,7 +123,7 @@ def test_years_take_the_earliest_release_never_the_future_and_remixes_their_own(
     rec = {"releases": [{"date": "2019-05-01", "release-group": {"secondary-types": ["Remix"]}}, {"date": "2021-01-01", "release-group": {}}]}
     assert Y._earliest_from_releases(rec, "remix") == 2019 and Y._earliest_from_releases(rec) == 2021
     assert Y.verdict({"v": 2, "found": {"musicbrainz": 2020}})["current"] is False
-    assert Y.verdict({"v": 2, "m": 2, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True}
+    assert Y.verdict({"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True}
 
 
 def library():
@@ -151,10 +151,10 @@ def library():
 
 def test_the_nightly_run_keeps_one_good_copy_of_each_take_in_its_verified_year(box):
     write_json(Y.YEAR_CACHE, {
-        item_key("Roosevelt", "Lovers"): {"v": 2, "m": 2, "found": {"musicbrainz": 2020}},
-        item_key("X", "Song"): {"v": 2, "m": 2, "found": {"musicbrainz": 2019}},
-        item_key("X", "Song (Y Remix)"): {"v": 2, "m": 2, "found": {"musicbrainz": 2021}},           # the remix's own year
-        item_key("Z", "Tune"): {"v": 2, "m": 2, "found": {"musicbrainz-search": 2020}},              # weak: never moved
+        item_key("Roosevelt", "Lovers"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}},
+        item_key("X", "Song"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2019}},
+        item_key("X", "Song (Y Remix)"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021}},           # the remix's own year
+        item_key("Z", "Tune"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz-search": 2020}},              # weak: never moved
     })
     write_json(cleanup.COUNTERPARTS, {"audio:b1": {"seen": "2026-11-28", "at": "2026-11-28", "alt": {"videoId": "b1a", "title": "Casio", "videoType": TOPIC}, "v": 2, "k": "audio"}})
     pl, f = library()
@@ -270,3 +270,77 @@ def test_the_automatic_runs_only_plan_until_the_first_run_by_hand(box):
     assert report["mode"] == "live" and yt.log and read_json(cleanup.STATE_PATH, {})["armed"] is True
     yt2 = FakeYT(*library())
     assert cleanup.run(_cfg(), yt=yt2, manual=False, force=True)["mode"] == "live"   # from then on the automatic runs write
+
+
+def test_a_plan_only_run_still_reads_and_checks_everything_with_the_sign_in(box):
+    write_json(Y.YEAR_CACHE, {})
+    pl, f = library()
+    yt = FakeYT(pl, f, search={"Flevans": ["d2"]})
+    report = cleanup.run(_cfg(), yt=yt, plan_only=True)
+    assert report["mode"] == "plan" and report["read_live"] is True and not yt.log        # nothing written
+    assert report["library"]["checked"] == report["library"]["rows"] > 0                   # every copy asked about
+    assert any(p["cat"] == "streamable" for p in report["plan"])                           # the search's replacement is in the plan
+    assert report["plan"][0]["cat"] != "dupes" or {p["cat"] for p in report["plan"]} == {"dupes"}   # rare kinds first
+
+
+def test_listenbrainz_is_asked_with_its_token_and_skipped_without_one(monkeypatch):
+    seen = {}
+
+    class Http:
+        def get(self, url, **kw):
+            seen.update(kw.get("headers") or {})
+            return {"artist_credit_name": "Roosevelt", "recording_name": "Lovers", "recording_mbid": "m1"}
+    assert Y.lb_identify(Http(), "Roosevelt", "Lovers")[1] == "matched" and seen["Authorization"] == "Token test-token"
+    monkeypatch.delenv("LISTENBRAINZ_TOKEN")
+    assert Y.lb_identify(Http(), "Roosevelt", "Lovers") == (None, "no token")
+
+
+def test_a_musicbrainz_text_search_alone_is_cross_checked(monkeypatch):
+    asked = []
+    monkeypatch.setattr(Y, "lb_identify", lambda http, a, t: (None, "no token"))
+    monkeypatch.setattr(Y, "mb_search_year", lambda http, a, t: 2025)
+    monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: (asked.append("deezer"), (2025, None))[1])
+    monkeypatch.setattr(Y, "itunes_year", lambda http, a, t: asked.append("itunes") or 2025)
+    monkeypatch.setenv("DISCOGS_TOKEN", "t")
+    monkeypatch.setattr(Y, "discogs_master", lambda http, a, t, tok: (asked.append("discogs"), (2025, "https://www.discogs.com/master/1"))[1])
+    cfg = util.load_config()
+    entry = Y.lookup_track(None, "Yelle", "On s'envoie en l'air", cfg)
+    assert "deezer" in asked and "discogs" in asked          # the text search is checked by the others
+    assert Y.verdict(entry)["strength"] == "strong" and Y.verdict(entry)["current"]
+
+
+def test_listenbrainz_calls_carry_the_token_and_respect_its_rate_limit(monkeypatch, tmp_path):
+    monkeypatch.setattr(util, "CACHE_DIR", tmp_path)
+    sent = []
+
+    class Resp:
+        status_code, content, text = 200, b"{}", "{}"
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset-In": "7"}
+        def json(self): return {}
+        def raise_for_status(self): pass
+
+    class Session:
+        headers: dict = {}
+        def request(self, method, url, **kw):
+            sent.append((url, kw.get("headers") or {}))
+            return Resp()
+    h = util.Http("t")
+    h.session = Session()
+    h.get("https://api.listenbrainz.org/1/explore/fresh-releases/", cache=False)
+    assert sent[0][1]["Authorization"] == "Token test-token"
+    assert h.min_interval["api.listenbrainz.org"] >= 1.0                     # one call a second at most
+    import time as _t
+    assert h._last_call["api.listenbrainz.org"] > _t.monotonic() + 5          # the used-up window is waited out
+    assert "( https://" in util.USER_AGENT                                    # Application/<version> ( contact-url )
+
+
+def test_a_discogs_year_carries_its_page_for_the_attribution(monkeypatch):
+    seen = {}
+
+    class Http:
+        def get(self, url, **kw):
+            seen.update(kw.get("headers") or {}); seen["params"] = kw.get("params")
+            return {"results": [{"title": "Lifelike - Discopolis", "year": "2006", "uri": "/master/123-Lifelike-Discopolis"},
+                                {"title": "Lifelike - Discopolis", "year": "2009", "uri": "/master/456"}]}
+    assert Y.discogs_master(Http(), "Lifelike", "Discopolis", "tok") == (2006, "https://www.discogs.com/master/123-Lifelike-Discopolis")
+    assert seen["Authorization"] == "Discogs token=tok" and "token" not in seen["params"]   # the token never in the URL

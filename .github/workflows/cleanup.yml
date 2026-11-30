@@ -75,6 +75,7 @@ jobs:
           YTMUSIC_OAUTH_CLIENT_SECRET: ${{ secrets.YTMUSIC_OAUTH_CLIENT_SECRET }}
           YTMUSIC_OAUTH_JSON: ${{ secrets.YTMUSIC_OAUTH_JSON }}
           DISCOGS_TOKEN: ${{ secrets.DISCOGS_TOKEN }}
+          LISTENBRAINZ_TOKEN: ${{ secrets.LISTENBRAINZ_TOKEN }}   # the metadata lookup needs it since 2026 (discovery/years.py lb_identify)
           PLAN_ONLY: ${{ inputs.plan_only }}
           FORCE: ${{ inputs.force }}
           EVENT: ${{ github.event_name }}

@@ -1858,7 +1858,7 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   await expect(box).toBeVisible();
   await expect(box).toContainText("1 songs cut to one copy of each take · 1 writes, 1,234 YouTube units");
   await expect(box).toContainText("Signed in as Indie Discotheque");
-  await expect(box).toContainText("2 fixes for the next nights · waiting: 5 year re-check under the current rules · 1 for you to decide");
+  await expect(box).toContainText("2 fixes for the next nights (2 songs moved to their verified year) · waiting: 5 year re-check under the current rules · 1 for you to decide");
   await expect(page.locator("#cl-quota")).toContainText("~1,234 of");   // the server's spend counts against the same project's quota
   // a question: the year is right as filed — remembered as a hold the next night honours
   const q = box.locator('[data-nkey="songT"]');
