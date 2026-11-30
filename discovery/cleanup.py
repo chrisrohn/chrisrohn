@@ -407,8 +407,11 @@ def year_key(song: Song, take: str, copies: list[Copy]) -> str:
 
 def year_verdict(cache: dict, song: Song, take: str, copies: list[Copy]) -> dict:
     ri = Y.reissue_of([song.core] + [x for c in copies for x in (c.title, c.album)]) if take == "original" else None
-    vd = Y.verdict(cache.get(year_key(song, take, copies)), ri)
+    entry = cache.get(year_key(song, take, copies)) or {}
+    vd = Y.verdict(entry, ri)
     vd["source"] = Y.LABEL.get(vd["source"], vd["source"]) if vd["source"] else None
+    if entry.get("discogs_url") and (entry.get("found") or {}).get("discogs"):
+        vd["link"] = entry["discogs_url"]          # shown as "Data provided by Discogs" (its API terms)
     return vd
 
 
@@ -525,6 +528,7 @@ class Plan:
 
 
 def _review(song: Song, take: str, issue: str, detail: str, copies: list[Copy], **extra) -> dict:
+    extra = {k: v for k, v in extra.items() if v is not None}
     return {"key": song.key, "artist": song.artist, "title": song.core, "take": take, "issue": issue, "detail": detail, "copies": [c.ref() for c in copies], **extra}
 
 
@@ -550,16 +554,16 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
                 plan.waiting["year re-check under the current rules"] += 1
             elif not trusted:
                 if y not in filed:
-                    reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {y}, but nothing corroborates it: check before moving", copies, year=int(y)))
+                    reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {y}, but nothing corroborates it: check before moving", copies, year=int(y), link=vd.get("link")))
             elif earliest_added and int(earliest_added[:4]) < int(y):
-                reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y)))
+                reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
             elif y not in ctx["playlists"]:
-                reviews.append(_review(song, take, "no-playlist", f"verified {y} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y)))
+                reviews.append(_review(song, take, "no-playlist", f"verified {y} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y), link=vd.get("link")))
             elif opts["move_to_verified_year"]:
                 target, move_note = y, f"filed in {y}: {'its own release' if take != 'original' else 'the earliest release of the song'} ({vd['source']}, {vd['strength']})"
         if keep_all:
             if target:
-                reviews.append(_review(song, take, "held-wrong-year", f"marked fine as it is, but filed outside {target}, its verified year ({vd['source']})", copies, year=int(target)))
+                reviews.append(_review(song, take, "held-wrong-year", f"marked fine as it is, but filed outside {target}, its verified year ({vd['source']})", copies, year=int(target), link=vd.get("link")))
             continue
         ranked = sorted(copies, key=lambda c: rank(c, target or c.year, held))
         keep = ranked[0]
@@ -630,7 +634,8 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
         if move_note and move_note not in why:
             why.append(move_note)
         fixes.append(Fix(song.key, song.artist, song.core, take, cat, ops, {**keep.ref(), "videoId": final_vid, "year": target,
-                                                                            "replacement": swapped.title if swapped else None}, why))
+                                                                            "replacement": swapped.title if swapped else None,
+                                                                            **({"link": vd["link"]} if move_note and vd.get("link") else {})}, why))
     return fixes, reviews
 
 

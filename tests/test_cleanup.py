@@ -302,8 +302,45 @@ def test_a_musicbrainz_text_search_alone_is_cross_checked(monkeypatch):
     monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: (asked.append("deezer"), (2025, None))[1])
     monkeypatch.setattr(Y, "itunes_year", lambda http, a, t: asked.append("itunes") or 2025)
     monkeypatch.setenv("DISCOGS_TOKEN", "t")
-    monkeypatch.setattr(Y, "discogs_year", lambda http, a, t, tok: asked.append("discogs") or 2025)
+    monkeypatch.setattr(Y, "discogs_master", lambda http, a, t, tok: (asked.append("discogs"), (2025, "https://www.discogs.com/master/1"))[1])
     cfg = util.load_config()
     entry = Y.lookup_track(None, "Yelle", "On s'envoie en l'air", cfg)
     assert "deezer" in asked and "discogs" in asked          # the text search is checked by the others
     assert Y.verdict(entry)["strength"] == "strong" and Y.verdict(entry)["current"]
+
+
+def test_listenbrainz_calls_carry_the_token_and_respect_its_rate_limit(monkeypatch, tmp_path):
+    monkeypatch.setattr(util, "CACHE_DIR", tmp_path)
+    sent = []
+
+    class Resp:
+        status_code, content, text = 200, b"{}", "{}"
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset-In": "7"}
+        def json(self): return {}
+        def raise_for_status(self): pass
+
+    class Session:
+        headers: dict = {}
+        def request(self, method, url, **kw):
+            sent.append((url, kw.get("headers") or {}))
+            return Resp()
+    h = util.Http("t")
+    h.session = Session()
+    h.get("https://api.listenbrainz.org/1/explore/fresh-releases/", cache=False)
+    assert sent[0][1]["Authorization"] == "Token test-token"
+    assert h.min_interval["api.listenbrainz.org"] >= 1.0                     # one call a second at most
+    import time as _t
+    assert h._last_call["api.listenbrainz.org"] > _t.monotonic() + 5          # the used-up window is waited out
+    assert "( https://" in util.USER_AGENT                                    # Application/<version> ( contact-url )
+
+
+def test_a_discogs_year_carries_its_page_for_the_attribution(monkeypatch):
+    seen = {}
+
+    class Http:
+        def get(self, url, **kw):
+            seen.update(kw.get("headers") or {}); seen["params"] = kw.get("params")
+            return {"results": [{"title": "Lifelike - Discopolis", "year": "2006", "uri": "/master/123-Lifelike-Discopolis"},
+                                {"title": "Lifelike - Discopolis", "year": "2009", "uri": "/master/456"}]}
+    assert Y.discogs_master(Http(), "Lifelike", "Discopolis", "tok") == (2006, "https://www.discogs.com/master/123-Lifelike-Discopolis")
+    assert seen["Authorization"] == "Discogs token=tok" and "token" not in seen["params"]   # the token never in the URL

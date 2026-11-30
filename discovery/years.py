@@ -341,22 +341,34 @@ def isrc_year(isrc: str | None) -> int | None:
 
 
 # ---------------------------------------------------------------- 4. Discogs master year
-def discogs_year(http, artist: str, title: str, token: str) -> int | None:
+DISCOGS_SITE = "https://www.discogs.com"
+
+
+def discogs_master(http, artist: str, title: str, token: str) -> tuple[int | None, str | None]:
+    """(earliest master year, the discogs.com page of that master). The page is kept with the year: Discogs' API terms
+    ask for "Data provided by Discogs" with a link to it wherever the year is shown. The token goes in the header the
+    API documents, not the URL."""
     try:
-        data = http.get(DISCOGS, params={"artist": artist, "track": title, "type": "master", "per_page": 8, "token": token})
+        data = http.get(DISCOGS, params={"artist": artist, "track": title, "type": "master", "per_page": 8},
+                        headers={"Authorization": f"Discogs token={token}"})
     except Exception as exc:  # noqa: BLE001
         log.debug("discogs failed for %s – %s: %s", artist, title, exc)
-        return None
+        return None, None
     ours = _names(artist)
-    years = []
+    best: tuple[int, str | None] | None = None
     for r in data.get("results") or []:
         head = (r.get("title") or "").split(" - ", 1)[0]
         if not _artist_ok(head, ours):
             continue
         y = year_of(r.get("year"))
-        if y:
-            years.append(y)
-    return min(years) if years else None
+        if y and (best is None or y < best[0]):
+            uri = r.get("uri") or ""
+            best = (y, (DISCOGS_SITE + uri) if uri.startswith("/") else (uri if uri.startswith("https://") else None))
+    return best if best else (None, None)
+
+
+def discogs_year(http, artist: str, title: str, token: str) -> int | None:
+    return discogs_master(http, artist, title, token)[0]
 
 
 # ---------------------------------------------------------------- 5. iTunes
@@ -432,9 +444,11 @@ def lookup_track(http, artist: str, title: str, cfg: dict, reissue: bool = False
         return entry
     token = os.environ.get("DISCOGS_TOKEN", "").strip()
     if need_more and token and rcfg.get("discogs", True):
-        y = discogs_year(http, artist, title, token)
+        y, page = discogs_master(http, artist, title, token)
         if y:
             entry["found"]["discogs"] = y
+            if page:
+                entry["discogs_url"] = page
     best = decide_found(entry["found"])[0]
     if reissue or not best or year_strength(entry["found"], best) != "strong":
         y = itunes_year(http, artist, title)
@@ -639,6 +653,9 @@ def verify_years(items: list[Item], cfg: dict, http, deadline: Deadline | None =
             found = {**found, "ytmusic-date": year_of(ytdate["date"])}
             yt_found += 1
         year, source, conf, ev = decide(found, it)
+        # Discogs' API terms: "Data provided by Discogs", linked to its page, wherever a Discogs year is shown
+        if (entry or {}).get("discogs_url") and any(e.source == "discogs" for e in ev):
+            it.links["Data provided by Discogs"] = entry["discogs_url"]
         if entry is None and year is None and it.kind == "track":
             source = "pending"          # not looked up yet (budget or deadline): the site says so instead of "unknown"
         it.year, it.year_source, it.year_confidence = year, source, conf
@@ -749,7 +766,7 @@ def annotate_duplicate_years(dups: list[dict], cfg: dict, http, deadline: Deadli
             cache[k] = entry
             if looked % FLUSH_EVERY == 0:
                 _save_cache(cache, cfg)
-        for f in ("verified_year", "verified_source", "verified_strength", "verified_current"):
+        for f in ("verified_year", "verified_source", "verified_strength", "verified_current", "verified_link"):
             d.pop(f, None)
         if entry and entry.get("v") == CACHE_VERSION:
             entry["seen"] = today_s
@@ -757,6 +774,8 @@ def annotate_duplicate_years(dups: list[dict], cfg: dict, http, deadline: Deadli
             if vd["year"]:
                 d["verified_year"], d["verified_source"] = vd["year"], LABEL.get(vd["source"], vd["source"]) + (" · original of a reissue" if ri.strength else "")
                 d["verified_strength"], d["verified_current"] = vd["strength"], vd["current"]
+                if entry.get("discogs_url") and (entry.get("found") or {}).get("discogs"):
+                    d["verified_link"] = entry["discogs_url"]   # "Data provided by Discogs" (its API terms)
         # each remix (live take…) of the song is dated as itself, from what is already known about it (free)
         own = {}
         for e in d.get("entries") or []:

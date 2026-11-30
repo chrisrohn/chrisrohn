@@ -264,6 +264,7 @@ function itemHtml(d, v) {
         <span class="dname"><b>${esc(d.artist)}</b> - ${esc(d.title)}</span>
         <span class="flags">${v.kinds.map(k => `<span class="flag ${k}" title="${esc(KIND_LONG[k] || k)}">${esc(KIND[k] || k)}</span>`).join("")}<span class="muted">${copies} ${copies === 1 ? "copy" : "copies"} · ${rows.length === 1 ? "one upload" : `${new Set(rows.map(r => r.videoId)).size} uploads`} · ${years.join(", ")}</span></span>
         ${d.verified_year ? `<span class="verified ${d.verified_strength === "strong" && d.verified_current ? "strong" : "weak"}" title="${esc(d.verified_source || "")}${d.verified_strength === "strong" ? " — strong: a recording-level catalogue fact or two catalogues agreeing" : " — weak: one catalogue's text search or one store; check it before moving"}${d.verified_current ? "" : " (to be re-checked under the current matching rules)"}">earliest release ${esc(d.verified_year)}${d.verified_strength === "strong" ? " ✓" : " ?"}${d.verified_source ? ` · ${esc(d.verified_source)}` : ""}</span>` : ""}
+        ${d.verified_link ? `<a class="verified" href="${esc(d.verified_link)}" target="_blank" rel="noopener">Data provided by Discogs</a>` : ""}
         ${Object.entries(d.variation_years || {}).map(([k, v]) => `<span class="verified ${v.strength}" title="this take's own release, not the original's">${esc(k.replace(/^[a-z]+:/, ""))} ${esc(v.year)}${v.strength === "strong" ? " ✓" : " ?"}</span>`).join("")}
         ${mis ? `<span class="misfiled">every copy is in the wrong year</span>` : ""}
       </div>
