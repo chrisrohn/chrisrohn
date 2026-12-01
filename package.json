@@ -17,7 +17,7 @@
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
-    "@lhci/cli": "^0.15.1",
+    "@lhci/cli": "^0.16.1",
     "@playwright/test": "^1.65.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
