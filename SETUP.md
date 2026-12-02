@@ -43,7 +43,7 @@ always means the YouTube Music library playlists, `<year> | Indie Discotheque`, 
    `SEATGEEK_CLIENT_ID`, `EDMTRAIN_API_KEY`, and `JAMBASE_API_KEY` on its metered free tier — see *Concerts* below.
 5. **Actions → Discover → Run workflow.** Afterwards: merging a change to `site/` publishes in about a minute
    (the *Publish site* workflow); merging a change to `discovery/` runs the full data build first, 20–30 min.
-   Feed data refreshes on the morning schedule (three slots, first one wins — see *How the site is built* below)
+   Feed data refreshes overnight (tried hourly, first run after 02:00 New York wins — see *How the site is built* below)
    or a manual Discover run.
 6. **Actions → Discover → Run workflow** (first time only). First run takes ~10–15 min (profile build + MusicBrainz rate limit).
 
@@ -606,13 +606,17 @@ pull request; **Publish site** runs the browser test again before anything reach
 lockfile with `cd discovery && pip-compile --generate-hashes --strip-extras -o requirements.lock requirements.txt`
 (Dependabot opens that pull request weekly).
 
-**Discover** is scheduled three times a morning — 02:07, 04:29 and 06:47 New York — because GitHub runs cron on a
-best-effort queue and routinely holds a job back for hours (a single 06:15 slot started 5h34 late on 2026-09-07 and
-4h16 late on 2026-09-08, so there was no feed to read at breakfast). Its `check` job asks whether a `feed:` data
-commit has reached `main` since midnight New York (not the UTC day, which starts at 20:00 there: an evening pipeline
-push would otherwise stand in for the next morning's build); if one has, the slot stops without doing any work, so a normal
-morning is still exactly one build and a slot that was delayed, dropped or killed at the 45-minute timeout is simply
-retried by the next one. A push to `discovery/**` and a manual run always build.
+**Discover** is scheduled every hour (at :37) because GitHub runs cron on a best-effort queue that, for this
+repository, has fallen hours behind: the old 02:07 / 04:29 / 06:47 New York slots fired 6–13 hours late every day from
+October, and on 2026-12-01 not at all before evening, so the "morning" build landed around lunch or not that day. Late
+runs still arrive one per slot, though, so with a slot every hour one always arrives soon after 02:00. Its `check` job
+builds only when it is 02:00 or later in New York, no `feed:` data commit has reached `main` since midnight there (not
+the UTC day, which starts at 20:00 there: an evening pipeline push would otherwise stand in for the next morning's
+build), and no earlier Discover run is still under way (a backlog of late runs is released in bursts). Every other run
+stops within seconds, so a normal day is still exactly one build, and a run that was delayed, dropped or killed at the
+45-minute timeout is simply retried an hour later. Only the `build` job takes the `discovery-data` lock it shares
+with Catalog, Concerts, Videos and Cleanup, so the hourly no-op runs never queue behind them or bump a waiting build;
+Cleanup likewise follows only a Discover run whose build job ran. A push to `discovery/**` and a manual run always build.
 
 A build that does not finish opens (or comments on) one **build-failure** issue — including one killed at the
 timeout, which ends as *cancelled* rather than *failed* and used to pass in silence. Meanwhile the site says on the
@@ -620,9 +624,9 @@ page that the day's build has not landed yet, keeps checking for it every four m
 arrives; past 36 hours that notice turns into the louder "the daily build has not run since…" banner. Both say what
 the workflow is doing about it, read from the public Actions API every three minutes while the bar is up
 (`site/src/buildstatus.js`): building now (on which step, and about how long is left, timed from recent builds),
-queued for a runner, the last attempt failed or was cut short, or no slot has fired yet and which one is next — with
-a link to the run, and for the owner a way to start one (see the GitHub token above). Its copy of the three slot
-times, `SLOTS_UTC`, has to follow any change to the `schedule:` in `discover.yml`.
+queued for a runner, the last attempt failed or was cut short, or no run has fired yet and when the next is due — with
+a link to the run, and for the owner a way to start one (see the GitHub token above). Its copies of the slot minute
+and the earliest hour, `SLOT_MINUTE` and `EARLIEST_HOUR_NY`, have to follow any change to `discover.yml`.
 
 The installable app is `site/manifest.webmanifest` (icons in `site/icons/`, the install-dialog pictures in
 `site/screenshots/`) plus `site/sw.js` (network first with a cached fallback for the shell and the feed, a capped

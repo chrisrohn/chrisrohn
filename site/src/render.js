@@ -383,7 +383,7 @@ function fillEmpty(box) {
   if (!isCurator()) return say("Nothing matches these filters.", clearFilters());
   if (!unrated.length) {
     say(late
-      ? `You have rated all ${all.length} cards of ${built ? built.toLocaleDateString() : "the last"} build, and today's has not landed yet. It is retried through the morning and appears here on its own.`
+      ? `You have rated all ${all.length} cards of ${built ? built.toLocaleDateString() : "the last"} build, and today's has not landed yet. It is retried every hour until it lands and appears here on its own.`
       : `That is the whole day: all ${all.length} cards of this build are rated. The next one lands in the morning.`,
       act(`the catalog${state.catalog ? ` · ${catalogItems().filter(i => !hiddenBy(i)).length}` : ""}`, () => goTab("catalog")),
       act("what you skipped", () => goTab("skipped")));
