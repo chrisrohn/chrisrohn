@@ -147,7 +147,7 @@ function openPermalink() {
 /** The track showing in the deck, so a refresh can stay on it. */
 function deckOnId() { const el = $("#deck-card .dcard"); return el ? /** @type {HTMLElement} */ (el).dataset.id : null; }
 
-const FIRST_SLOT_HOUR = 3;   // the earliest morning build lands at 02:07 New York; before that nothing is late yet
+const FIRST_SLOT_HOUR = 3;   // the day's build starts from 02:00 New York and takes ~30 min; before 03:00 nothing is late yet
 /** True while what is on screen was built on an earlier day and the morning's first build should already have
  * landed. Between midnight and then the day's feed is not late, it is simply not due. */
 export function waitingForToday() {
@@ -178,7 +178,7 @@ export function renderMeta() {
   if (!stale.hidden && when) {
     stale.textContent = broken
       ? `This feed is ${Math.round(age / 86400e3)} days old — the daily build has not run since ${when.toLocaleDateString()}. Check the Discover workflow on GitHub.`
-      : `Today's build has not landed yet — this is ${when.toLocaleDateString()}'s feed, built ${relTime(when)}. The morning job retries until it lands, and this page picks it up on its own.`;
+      : `Today's build has not landed yet — this is ${when.toLocaleDateString()}'s feed, built ${relTime(when)}. It is retried every hour until it lands, and this page picks it up on its own.`;
   }
   showBuildStatus(stale);   // …and what the workflow is doing about it right now: building, queued, failed, or not started
   $("#lfm").href = "https://www.last.fm/user/" + (f.lastfm_user || "tt_discotheque");

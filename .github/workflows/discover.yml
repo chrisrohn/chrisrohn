@@ -5,17 +5,17 @@ name: Discover
 # workflow that runs straight after this one (cleanup.yml, only with its own YouTube sign-in secrets).
 
 on:
-  # GitHub runs scheduled workflows on a best-effort queue and routinely holds one back for hours at busy times —
-  # the top of the hour and :15 are the worst of them, and a run can be dropped outright. A single 06:15 New York
-  # slot therefore did not mean a feed by breakfast: it started 5h34 late on 2026-09-07 and 4h16 late on 2026-09-08.
-  # So the morning gets three attempts at unpopular minutes. The `check` job below stops every slot after the one
-  # that publishes the day's feed, so a normal morning is still exactly one build — and a slot that is delayed,
-  # dropped or killed at the timeout is simply retried by the next one, in time to be read over coffee.
-  # site/src/buildstatus.js keeps a copy of these three times (SLOTS_UTC) to say which slot is next: change both.
+  # GitHub runs scheduled workflows on a best-effort queue, and for this repository that queue has fallen far behind:
+  # the old 02:07 / 04:29 / 06:47 New York slots fired 6–13 hours late every day from October on (11:22 late on
+  # 2026-11-24, 12:51 late on 2026-11-30), so "the morning build" really landed around lunch — and on 2026-12-01 none of
+  # the three had fired by the evening, leaving the site 33 hours stale. What the queue does keep is the cadence: late
+  # runs still arrive one per slot, in order. So the slot is now every hour, and the `check` job below decides from the
+  # clock in New York, not from which slot this is: the first run to arrive after 02:00 with no feed out yet builds,
+  # every other one stops within seconds. However far behind GitHub falls, the feed lands within about an hour of
+  # 02:00 (or of GitHub catching up), and a run that is dropped, delayed or killed at the timeout is retried an hour on.
+  # site/src/buildstatus.js keeps a copy of the minute (SLOT_MINUTE) and the earliest hour to say when the next try is.
   schedule:
-    - cron: "7 6 * * *"        # 02:07 New York in summer (EDT), 01:07 in winter (EST): GitHub cron is UTC only
-    - cron: "29 8 * * *"       # 04:29 EDT — the retry, if the first slot was late, dropped or cut short
-    - cron: "47 10 * * *"      # 06:47 EDT — the last one that can still land before the morning read
+    - cron: "37 * * * *"       # every hour at :37 (an unpopular minute); the check job keeps it to one build a day
   workflow_dispatch:
     inputs:
       rebuild_profile:
@@ -26,26 +26,28 @@ on:
     branches: [main]
     paths: ["discovery/**", ".github/workflows/discover.yml"]   # site-only changes go out via publish.yml in ~1 min
 
-concurrency:
-  group: discovery-data
-  cancel-in-progress: false
-
+# No workflow-level concurrency: the hourly runs that find nothing to do must never wait on, or (being the newer pending
+# run of the group) cancel, a build that is queued behind Catalog, Videos, Concerts or Cleanup. Only the build job
+# takes the shared data lock, below.
 permissions: {}
 
 jobs:
-  # Which of the morning's three slots does the work: the first one to find no feed published yet today — today in
-  # New York, the day the slots and the reader keep. The question is asked of the data commits themselves ("feed: …"
-  # commits to site/data/feed.json on main since local midnight): one appears only after a build that finished and
-  # pushed, so a run that was cut short leaves the next slot to try again rather than being papered over. It used to
-  # be the existence of site/data/history/<UTC date>.json, and the UTC day starts at 20:00 New York: a pipeline push
-  # built in the evening wrote tomorrow's file, and every slot of the next morning skipped (2026-10-12, whose 21:35
-  # build stood in for the day while the site said all day that it had not landed). A push (the pipeline changed)
-  # or a manual run always builds.
+  # Whether this run builds. A push (the pipeline changed) or a manual run always does. An hourly scheduled run builds
+  # only when all three hold:
+  #  - it is 02:00 or later in New York, the day the reader keeps (the early hours belong to the day before's feed);
+  #  - no feed has been published since midnight there — asked of the data commits themselves ("feed: …" commits to
+  #    site/data/feed.json on main), which appear only after a build that finished and pushed, so a run that was cut
+  #    short leaves the next hour to try again. (It used to be the existence of site/data/history/<UTC date>.json, and
+  #    the UTC day starts at 20:00 New York: an evening push wrote tomorrow's file and the next morning skipped,
+  #    2026-10-12);
+  #  - no earlier Discover run is still under way or waiting for the data lock: GitHub releases a backlog of late runs
+  #    in bursts, and only the first of a burst should build.
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     outputs:
       build: ${{ steps.gate.outputs.build }}
     steps:
@@ -54,33 +56,50 @@ jobs:
         with:
           script: |
             if (context.eventName !== "schedule") return core.setOutput("build", "true");
-            // local midnight in New York as an instant (the offset taken now: on the two days a year it changes,
-            // the window is an hour off at 02:00, long before any slot runs)
+            const EARLIEST_HOUR = 2;   // New York; site/src/buildstatus.js has a copy
             const tz = "America/New_York", now = new Date();
+            const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", hourCycle: "h23" }).format(now));
+            if (hour < EARLIEST_HOUR) {
+              core.notice(`${hour}:xx in New York: the day's build starts from ${EARLIEST_HOUR}:00 — nothing to do yet.`);
+              return core.setOutput("build", "false");
+            }
+            // local midnight in New York as an instant (the offset taken now: on the two days a year it changes,
+            // the window is an hour off at 02:00, which this run is already past)
             const day = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
             const offset = Date.parse(now.toLocaleString("en-US", { timeZone: tz })) - Date.parse(now.toLocaleString("en-US", { timeZone: "UTC" }));
             const since = new Date(Date.parse(`${day}T00:00:00Z`) - offset).toISOString();
-            let built;
             try {
               const { data } = await github.rest.repos.listCommits({ ...context.repo, sha: "main", path: "site/data/feed.json", since, per_page: 20 });
-              built = data.find(c => c.commit.message.startsWith("feed:"));
+              const built = data.find(c => c.commit.message.startsWith("feed:"));
+              if (built) {
+                core.notice(`Today's feed is out (${built.sha.slice(0, 7)}, ${built.commit.committer.date}): nothing to do.`);
+                return core.setOutput("build", "false");
+              }
+              const { data: { workflow_runs: runs } } = await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: "discover.yml", per_page: 50 });
+              const mine = Date.parse(runs.find(r => r.id === context.runId)?.created_at ?? now.toISOString());
+              const ahead = runs.find(r => r.id !== context.runId && r.status !== "completed"
+                && Date.parse(r.created_at) < mine && now.getTime() - Date.parse(r.created_at) < 3 * 3600e3);
+              if (ahead) {
+                core.notice(`An earlier run (${ahead.html_url}, ${ahead.event}, ${ahead.status}) is already on the day's feed: nothing to do.`);
+                return core.setOutput("build", "false");
+              }
             } catch (e) {
               // the API having a bad minute: a feed built twice is a great deal better than a morning with none
-              core.warning(`could not list today's commits (${e.status}); building anyway`);
+              core.warning(`could not read today's commits or runs (${e.status}); building anyway`);
               return core.setOutput("build", "true");
             }
-            if (!built) {
-              core.info(`No feed published since ${since} (midnight ${day} New York) — building the day's feed.`);
-              return core.setOutput("build", "true");
-            }
-            core.notice(`Today's feed is out (${built.sha.slice(0, 7)}, ${built.commit.committer.date}): this slot has nothing to do.`);
-            core.setOutput("build", "false");
+            core.info(`No feed published since ${since} (midnight ${day} New York) — building the day's feed.`);
+            core.setOutput("build", "true");
 
   build:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # the one lock shared with Catalog, Concerts, Videos and Cleanup, which all write data/ on main
+    concurrency:
+      group: discovery-data
+      cancel-in-progress: false
     permissions:
       contents: write   # the data commit
       issues: write     # the build-failure issue
@@ -163,7 +182,7 @@ jobs:
           script: |
             const title = "Daily feed build failed";
             const how = "${{ job.status }}" === "cancelled" ? "was cut short (the 45-minute timeout, or a cancellation)" : "failed";
-            const body = `The **Discover** workflow ${how} on ${new Date().toISOString().slice(0, 10)}: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n\nThe next scheduled slot this morning retries it on its own (it builds whenever no feed for the day has been published). chrisrohn.com keeps serving the previous feed meanwhile, and says on the page that the day's build has not landed.`;
+            const body = `The **Discover** workflow ${how} on ${new Date().toISOString().slice(0, 10)}: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n\nThe next hourly run retries it on its own (it builds whenever no feed for the day has been published). chrisrohn.com keeps serving the previous feed meanwhile, and says on the page that the day's build has not landed.`;
             const { data: open } = await github.rest.issues.listForRepo({ ...context.repo, state: "open", labels: "build-failure", per_page: 1 });
             if (open.length) await github.rest.issues.createComment({ ...context.repo, issue_number: open[0].number, body });
             else await github.rest.issues.create({ ...context.repo, title, body, labels: ["build-failure"] });

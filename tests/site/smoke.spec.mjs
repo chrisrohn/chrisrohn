@@ -1263,6 +1263,14 @@ test("a feed built on an earlier day says the morning build is late, and an all-
   await expect(failed).toContainText("failed");
   await expect(failed.locator("a").first()).toHaveAttribute("href", "https://github.com/x/runs/10");
   expect(errors).toEqual([]);
+  // the hourly checks that stop in seconds are not "the last attempt": the bar says when the next try is due instead
+  runs = [done(12, -20, 0.3), done(11, -80, 0.2)];
+  errors = await open(await fresh());
+  const idle = page.locator("#stale .run");
+  await expect(idle).toContainText("tried every hour");
+  await expect(idle).not.toContainText("The last attempt");
+  await expect(idle).not.toContainText("finished at");
+  expect(errors).toEqual([]);
   runs = [];
   await ctx.unroute("https://api.github.com/repos/**/actions/runs/9/jobs*");
 

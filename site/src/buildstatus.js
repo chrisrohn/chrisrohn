@@ -13,8 +13,9 @@ import { isOwner } from "./auth.js";
 
 const API = "https://api.github.com";
 const WORKFLOW = "discover.yml";
-/** discover.yml's `schedule:` as [hour, minute] in UTC (GitHub cron has no time zone) — keep the two in step. */
-export const SLOTS_UTC = [[6, 7], [8, 29], [10, 47]];
+/** discover.yml's `schedule:` — every hour at this minute — and its check job's earliest New York hour: keep in step. */
+export const SLOT_MINUTE = 37;
+export const EARLIEST_HOUR_NY = 2;
 const POLL_MS = 3 * 60e3;          // while the bar is up: ≤ 40 unauthenticated reads an hour with the jobs call
 const AFTER_DISPATCH_MS = 8e3;     // a dispatched run takes a few seconds to appear in the list
 const TYPICAL_MIN = 25;            // when no finished build is in the listing to time one by
@@ -47,11 +48,13 @@ const ago = (/** @type {Date} */ d) => { const m = Math.max(0, Math.round((Date.
 /** The workflow's latest runs, the one under way (with its current step) and how long a real build usually takes.
  * @returns {Promise<Status | null>} */
 async function read() {
-  const r = await gh(`${API}/repos/${repo()}/actions/workflows/${WORKFLOW}/runs?branch=main&per_page=15`);
+  // ~2 days of runs: most of them are hourly checks that stop in seconds, and a real build has to be in the window
+  const r = await gh(`${API}/repos/${repo()}/actions/workflows/${WORKFLOW}/runs?branch=main&per_page=50`);
   if (!r.ok) return null;
   /** @type {Run[]} */ const runs = ((await r.json().catch(() => ({}))).workflow_runs) || [];
   const run = runs.find(x => x.status !== "completed") || null;
-  const last = runs.find(x => x.status === "completed") || null;
+  // an hourly check that found nothing to do is not "the last attempt": skip runs that ended in seconds
+  const last = runs.find(x => x.status === "completed" && !(x.event === "schedule" && x.conclusion === "success" && x.run_started_at && mins(x.run_started_at, x.updated_at) < 3)) || null;
   // a slot that found the feed already out ends in seconds: only runs long enough to have built count toward "usually"
   const took = runs.filter(x => x.conclusion === "success" && x.run_started_at).map(x => mins(/** @type {string} */ (x.run_started_at), x.updated_at)).filter(m => m > 4).sort((a, b) => a - b);
   const typical = took.length ? Math.round(took[Math.floor(took.length / 2)]) : TYPICAL_MIN;
@@ -72,10 +75,11 @@ function load(force = false) {
   return inflight;
 }
 
-/** Today's scheduled slots as local times, earliest first. */
-function slotsToday() {
-  const d = new Date();
-  return SLOTS_UTC.map(([h, m]) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, m)));
+/** The hourly slots that can build (New York hour ≥ EARLIEST_HOUR_NY), from a day ago to a day ahead, as instants. */
+const nyHour = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" });
+function slots() {
+  const H = 3600e3, from = Math.floor(Date.now() / H) * H + SLOT_MINUTE * 60e3 - 24 * H;
+  return Array.from({ length: 49 }, (_, i) => new Date(from + i * H)).filter(d => Number(nyHour.format(d)) >= EARLIEST_HOUR_NY);
 }
 const how = (/** @type {Run} */ r) => r.event === "schedule" ? "scheduled run" : r.event === "workflow_dispatch" ? "manual run" : "run";
 
@@ -90,16 +94,17 @@ export function describe(s, built) {
   }
   if (run) return { text: `A ${how(run)} has been queued at GitHub since ${hm(new Date(run.created_at))}, waiting for a runner. It starts by itself.`, offer: false, link: run.html_url };
   const since = built ? built.getTime() : 0;
-  const next = slotsToday().find(d => d.getTime() > Date.now());
-  const missed = slotsToday().filter(d => d.getTime() <= Date.now() && d.getTime() > since);
-  const nextText = next ? `The next scheduled slot is ${hm(next)}.` : "This morning's three slots are all due, and GitHub can start one hours late.";
+  const all = slots();
+  const next = all.find(d => d.getTime() > Date.now());
+  const missed = all.filter(d => d.getTime() <= Date.now() && d.getTime() > since);
+  const nextText = next ? `It is tried every hour; the next is due at ${hm(next)}.` : "It is tried every hour.";
   if (last && new Date(last.created_at).getTime() > since) {
     const when = hm(new Date(last.updated_at));
     if (last.conclusion === "success") return { text: `A ${how(last)} finished at ${when}: the feed should appear here within minutes. If this bar outlasts that, the run found nothing to build — start one.`, offer: true, link: last.html_url };
     const what = last.conclusion === "cancelled" || last.conclusion === "timed_out" ? "was cut short" : "failed";
     return { text: `The last attempt (${how(last)}, ${when}) ${what}. ${nextText}`, offer: true, link: last.html_url };
   }
-  if (missed.length) return { text: `No run has started yet: GitHub has not fired the ${hm(missed[missed.length - 1])} slot (it holds scheduled runs back at busy times). ${nextText}`, offer: true, link: runsPage() };
+  if (missed.length) return { text: `No run has started yet: GitHub has not fired the ${hm(missed[missed.length - 1])} try yet (its scheduled runs have been arriving hours late). ${nextText}`, offer: true, link: runsPage() };
   return { text: `Nothing is running. ${nextText}`, offer: true, link: runsPage() };
 }
 

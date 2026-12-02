@@ -10,7 +10,8 @@ name: Cleanup
 # YT_REFRESH_TOKEN (SETUP.md §4). Without one, or with one for another channel, it publishes the plan and writes nothing.
 
 on:
-  # straight after the day's feed build (it rescans the playlists every few days and refreshes the reports)
+  # straight after the day's feed build (it rescans the playlists every few days and refreshes the reports): only a
+  # Discover run that built — the hourly runs that find the feed already out are let go by the `gate` job below
   workflow_run:
     workflows: [Discover]
     types: [completed]
@@ -29,17 +30,43 @@ on:
         type: boolean
         default: false
 
-concurrency:
-  group: discovery-data
-  cancel-in-progress: false
-
+# No workflow-level concurrency: a run let go by the gate must not wait on, or cancel, a Discover build queued for the
+# shared data lock. Only the clean job takes it.
 permissions: {}
 
 jobs:
+  # After a Discover run: did its build job actually build? (Most of its hourly runs stop at `check`.)
+  gate:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      built: ${{ steps.built.outputs.built }}
+    steps:
+      - id: built
+        uses: actions/github-script@v9
+        with:
+          script: |
+            try {
+              const { data } = await github.rest.actions.listJobsForWorkflowRun({ ...context.repo, run_id: context.payload.workflow_run.id });
+              const build = data.jobs.find(j => j.name === "build");
+              core.setOutput("built", String(build?.conclusion === "success"));
+            } catch (e) {
+              // the job does nothing a second time in one quota day anyway: when in doubt, run
+              core.warning(`could not read the Discover run's jobs (${e.status}); running`);
+              core.setOutput("built", "true");
+            }
+
   clean:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    needs: gate
+    if: ${{ !cancelled() && (github.event_name != 'workflow_run' || needs.gate.outputs.built == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    concurrency:
+      group: discovery-data
+      cancel-in-progress: false
     permissions:
       contents: write   # the data commit
       issues: write     # the failure issue
