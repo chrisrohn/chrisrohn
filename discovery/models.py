@@ -48,6 +48,8 @@ class Item:
     similar_to: list[str] = field(default_factory=list)   # "Artist – Title" of the station's songs Last.fm says this one is like
     fit: float = 0.0                 # how strongly (summed match, weighted by the seeds): sources/lastfm_similar.py
     newcomer: bool = False           # an act new to the station, in the day's newcomer share (newcomers.py)
+    keep_p: float | None = None      # how likely the card is to be kept (model.py); None when no model ranked the day
+    long_shot: bool = False          # under the day's bar, shown anyway: one of the few that keep the model honest (build.quality_day)
 
     def normalize_credit(self) -> Item:
         """Apply Rohn Standard Notation: pull feat./remix info out of raw artist + title into fields."""

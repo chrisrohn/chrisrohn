@@ -36,7 +36,8 @@ SCROBBLES_PATH = DATA_DIR / "catalog_scrobbles.json"   # the scrobble walk: {"ne
 HISTORY_VERSION = 2                                # 1: the old snapshot in catalog_state.json (top tracks, loved, your artists' and their neighbours' hits)
 TAGS_CACHE = CACHE_DIR / "artist_tags.json"        # artist → Last.fm top tags, kept for good (they hardly change)
 TAGS_CACHE_VERSION = 1
-HISTORY = "lastfm:history"                         # every candidate's source; loved tracks carry "lastfm:loved" as well
+HISTORY_SHRINK_OK = 0.95   # a refreshed play history with fewer than this share of the snapshot's tracks is a failed fetch
+HISTORY = "lastfm:history"                        # every candidate's source; loved tracks carry "lastfm:loved" as well
 LOVED = "lastfm:loved"
 RECENT_PLAY_YEARS = 8.0                            # a track last played this long ago has spent its recent-play bonus
 
@@ -156,7 +157,8 @@ def walk_scrobbles(lastfm: LastFm, user: str, state: dict, pages: int, deadline:
     left = max(0, int(pages))
     opened = sc["newest"] is None      # a first run has nothing to catch up on: the walk starts at the top of the log
     fetched = 0
-    while left > 0 and not deadline.expired and lastfm.enabled:
+    while left > 0 and not deadline.expired and lastfm.available:
+        refused = lastfm.failed      # a page Last.fm refused is not an empty page: the walk stops where it is and resumes next run
         if sc.get("gap") is None and sc["newest"] and not opened:
             now = int(time.time())
             opened = True
@@ -167,6 +169,8 @@ def walk_scrobbles(lastfm: LastFm, user: str, state: dict, pages: int, deadline:
             rows, _attr = lastfm.recent_tracks(user, from_uts=g["lo"] + 1, to_uts=g["hi"])
             left -= 1
             fetched += 1
+            if lastfm.failed > refused:
+                break
             if not rows:
                 sc["newest"] = max(int(sc["newest"] or 0), int(g["hi"]))
                 sc["gap"] = None
@@ -182,6 +186,8 @@ def walk_scrobbles(lastfm: LastFm, user: str, state: dict, pages: int, deadline:
         rows, attr = lastfm.recent_tracks(user, to_uts=to_uts)
         left -= 1
         fetched += 1
+        if lastfm.failed > refused:
+            break
         # only the top of the log counts every play: a page bounded by `to` counts the plays below that time
         if sc.get("total") is None and to_uts is None and str(attr.get("total") or "").isdigit():
             sc["total"] = int(attr["total"])
@@ -295,8 +301,18 @@ def build_catalog(cfg: dict, *, deadline_minutes: float | None = None) -> dict |
     fetched = history.get("fetched_at")
     stale = not fetched or (utcnow() - datetime.fromisoformat(fetched)) > timedelta(days=int(c["refresh_days"]))
     if stale and lastfm.enabled:
-        history = {"fetched_at": utcnow().isoformat(), "rows": gather(cfg, lastfm)}
-        write_versioned(HISTORY_PATH, HISTORY_VERSION, history)
+        # A play history only grows. A fetch that comes back empty or short is Last.fm refusing or dropping pages,
+        # never the station forgetting its plays: the snapshot stays. (From 2026-12-01 every Last.fm call was refused;
+        # the weekly refresh due on 2026-12-08 would have replaced 118,929 tracks with none, and with them every
+        # "you play them" in the profile, the feed's scoring and this tab.)
+        had = len(history.get("rows") or [])
+        rows = gather(cfg, lastfm)
+        if rows and not lastfm.down and len(rows) >= HISTORY_SHRINK_OK * had:
+            history = {"fetched_at": utcnow().isoformat(), "rows": rows}
+            write_versioned(HISTORY_PATH, HISTORY_VERSION, history)
+        else:
+            log.error("catalog: Last.fm returned %d tracks where the snapshot holds %d (%s): keeping the snapshot of %s", len(rows), had,
+                      lastfm.status().get("error") or "a short answer", fetched or "an earlier run")
     elif stale:
         log.warning("catalog: LASTFM_API_KEY not set; using the last history snapshot (%d rows)", len(history.get("rows") or []))
     minutes = float(c["time_budget_minutes"]) if deadline_minutes is None else min(float(c["time_budget_minutes"]), deadline_minutes)

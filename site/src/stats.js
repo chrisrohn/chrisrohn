@@ -21,6 +21,33 @@ function rates(table, top = 12, label = name => name.includes(":") ? name.split(
   return rows.map(([name, r]) => bar(label(name), r.rate, 1, `${Math.round(r.rate * 100)}% · ${r.k}/${r.n}`)).join("");
 }
 
+/** What a feature of the keep model is, in words (discovery/model.py features). @type {Record<string, string>} */
+const FEATURE_LABELS = { g_rate: "how the feed has been going lately", a_up: "keeps by the act", a_dn: "skips by the act", a_rate: "the act's keep rate", a_new: "an act never rated",
+  a_lastup: "the act's last card was kept", a_lastdn: "the act's last card was skipped", a_streak: "skips in a row by the act", lib: "the act's songs in your playlists", lib0: "nothing by the act in your playlists",
+  hp: "the station's plays of the act", hp0: "the station has never played the act", trk: "different songs by the act played", pptrk: "plays per song by the act", songplayed: "the station has played this very song",
+  af: "the profile's affinity", y_none: "no release year known", y_cur: "released this year", y_age: "years since release", y_old: "older than the backfill window", nsrc: "found by several sources", collab: "a collaboration" };
+/** @param {string} name */
+function featureLabel(name) {
+  if (name.startsWith("s:")) return `from ${sourceLabel(name.slice(2))}`;
+  if (name.startsWith("k:")) return KIND_LABELS[name.slice(2)] || name.slice(2);
+  if (name.startsWith("f:")) return `“${name.slice(2)}” in the title`;
+  return FEATURE_LABELS[name] || name;
+}
+/** The keep model's report: how well it told keeps from skips on the newest cards it had not seen, against the
+ * hand-weighted score; whether its chances came true; what moves a card most; and what the day's bar did. */
+function modelReport() {
+  const m = state.feed?.model; const q = state.feed?.quality;
+  if (!m) return `<h3>The keep model</h3><p class="muted">Not ranking today: the build fits a model on every rated card and uses it only when it tells keeps from skips better than the hand-weighted score on the newest cards it has not seen (<code>model</code> in config.yaml).</p>`;
+  const pct = (/** @type {number | undefined} */ v) => `${Math.round(100 * (v || 0))}%`;
+  const cal = (m.calibration || []).map((c, i, all) => bar(i === 0 ? "least likely fifth" : i === all.length - 1 ? "most likely fifth" : `fifth ${i + 1}`, c.kept, 1, `said ${pct(c.said)} · kept ${pct(c.kept)}`)).join("");
+  const top = m.strongest || []; const maxW = Math.max(0.01, ...top.map(([, w]) => Math.abs(w)));
+  const day = q?.enabled ? ` Today's bar is a ${pct(q.bar)} chance (${pct(q.keep_rate)} is your keep rate of the last two weeks): ${q.over_bar} cards by acts the station plays cleared it${q.thin_day ? `, ${q.thin_day} more came back for a thin day` : ""}, ${q.held} wait under it and ${q.long_shots} of those are shown anyway as long shots${q.expected_keeps ? ` · about ${Math.round(q.expected_keeps)} keeps expected in the day` : ""}.` : "";
+  return `<h3>The keep model</h3>
+    <p class="muted">Fitted on ${m.outcomes.toLocaleString()} rated cards since ${esc(m.since || "?")} (${m.kept.toLocaleString()} kept). On the newest ${m.holdout.toLocaleString()} (from ${esc(m.holdout_from || "?")}), which it had not seen, it ranked a kept card above a skipped one ${pct(m.auc)} of the time; the hand-weighted score managed ${pct(m.auc_score)}${m.top_half_keeps ? `. Its better half held ${pct(m.top_half_keeps)} of the keeps (the score's: ${pct(m.top_half_keeps_score)})` : ""}. The % on a card is its chance of being kept.${day}</p>
+    <h3>Did its chances come true?</h3><p class="muted">The held-out cards in fifths, from the ones it liked least to the ones it liked most: what it said, and what you did.</p>${cal}
+    <h3>What moves a card most</h3>${top.map(([n, w]) => bar(featureLabel(n), Math.abs(w), maxW, `${w > 0 ? "+" : "−"}${Math.abs(w).toFixed(2)}`)).join("")}`;
+}
+
 export function openStats() {
   const mine = learnLocal(); const weeks = keepsByWeek(8); const maxW = Math.max(1, ...weeks.map(w => w.kept + w.skipped));
   const topArtists = Object.entries(mine.artists).filter(([, r]) => r.k > 1).sort((a, b) => b[1].k - a[1].k || b[1].n - a[1].n).slice(0, 10);
@@ -39,6 +66,6 @@ export function openStats() {
     ? `<p class="muted">Since ${esc(b.since || "?")} the build has watched ${b.outcomes} tracks it showed: ${b.kept} reached a year playlist, ${b.skipped} the Skipped playlist, base keep rate ${Math.round(b.keep_rate * 100)}%. Sources and tags below move tomorrow's scores (bounded, see <code>learn</code> in config.yaml).</p>
        <h3>Keep rate by source (build)</h3>${rates(b.sources, 12, sourceLabel)}<h3>Keep rate by tag (build)</h3>${rates(b.tags)}${b.kinds ? `<h3>Keep rate by kind of act (build)</h3>${rates(b.kinds, 12, kindLabel)}` : ""}`
     : `<p class="muted">The daily build starts learning from the playlists once the feed has a few days of history behind it (tracks shown three or more days ago that did or did not reach a playlist). Nothing to show yet.</p>`;
-  $("#stats-body").innerHTML = `<h3>This account</h3>${acct}<h3>The daily build</h3>${plays}${build}`;
+  $("#stats-body").innerHTML = `<h3>This account</h3>${acct}<h3>The daily build</h3>${plays}${modelReport()}${build}`;
   $("#stats").showModal();
 }

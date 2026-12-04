@@ -3,7 +3,8 @@
   * KEXP – public API (https://api.kexp.org/v2/plays/), includes release dates. Every play since the last run: the
     newest airdate seen is kept in data/cache/kexp.json and the next run asks for `airdate_after` it, following the
     API's `next` links (200 plays a page, at most `pages` pages a run; a first run looks back FIRST_RUN_HOURS).
-  * SomaFM – recent songs XML per channel (indiepop = "Indie Pop Rocks!", etc.)
+  * SomaFM – recent songs XML per channel (indiepop = "Indie Pop Rocks!", etc.): the last hour or so, plus every
+    hour the spin log heard since the last build (spins.py, `sources.radio.log_days`).
 Only plays matching the profile (artist or tag) or with a recent release date are kept. Look-back for "recent":
 `sources.radio.days`, else listenbrainz_fresh.days, else 10.
 """
@@ -13,7 +14,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from .. import util
+from .. import spins, util
 from ..models import Item
 from ..util import Http, log, norm, parse_date, read_versioned, source_days, split_artists, utcnow, write_versioned
 from . import report
@@ -97,19 +98,35 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
     for channel in scfg.get("somafm") or []:
         name = f"radio:SomaFM {channel}"
         try:
-            raw = http.get(f"https://somafm.com/songs/{channel}.xml", as_json=False, cache=False)
-            root = ET.fromstring(raw)
-            songs = root.findall("song")
-            kept = 0
-            for s in songs:
-                artist = (s.findtext("artist") or "").strip()
-                title = (s.findtext("title") or "").strip()
-                if not artist or not title or not _match(profile, artist):
-                    continue
-                out.append(Item(artist=artist, title=title, kind="track", release=(s.findtext("album") or None),
-                                sources=[name], editorial=True, links={"somafm": f"https://somafm.com/{channel}/"}))
-                kept += 1
-            report(name, True, entries=len(songs), kept=kept)
+            live, error = somafm_plays(http, channel), None
         except Exception as exc:  # noqa: BLE001
-            report(name, False, error=exc)
+            live, error = [], exc
+        # the channel's last hour, plus every hour the spin log heard since (spins.py); a channel that is down
+        # right now still gives what was logged
+        songs = spins.merged(name, live, spins.days(cfg))
+        if error is not None and not songs:
+            report(name, False, error=error)
+            continue
+        kept = 0
+        for s in songs:
+            if not _match(profile, s["artist"]):
+                continue
+            out.append(Item(artist=s["artist"], title=s["title"], kind="track", release=s["album"],
+                            sources=[name], editorial=True, links={"somafm": f"https://somafm.com/{channel}/"}))
+            kept += 1
+        report(name, True, entries=len(songs), kept=kept)
+        log.info("radio SomaFM %s: %d songs (%d aired just now), %d kept", channel, len(songs), len(live), kept)
+    return out
+
+
+def somafm_plays(http: Http, channel: str) -> list[dict]:
+    """What a SomaFM channel aired in the last hour or so: {"artist", "title", "album", "at" (epoch seconds)}."""
+    raw = http.get(f"https://somafm.com/songs/{channel}.xml", as_json=False, cache=False)
+    out = []
+    for s in ET.fromstring(raw).findall("song"):
+        artist, title = (s.findtext("artist") or "").strip(), (s.findtext("title") or "").strip()
+        if not artist or not title:
+            continue
+        at = (s.findtext("date") or "").strip()
+        out.append({"artist": artist, "title": title, "album": (s.findtext("album") or "").strip() or None, "at": int(at) if at.isdigit() else None})
     return out

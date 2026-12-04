@@ -256,6 +256,8 @@ sources:
     history_seeds: 1500      # then the most played songs of the whole history
     per_artist: 2            # songs one new act may bring in a run
     max_items: 600
+    pool_days: 45            # what the seeds named stays in the pool this long after a seed last named it …
+    pool_max: 3000           # … the strongest fits first; the day is served from the pool (fits add up across runs)
   # Curator / session channels on YouTube (no record labels: the feed follows artists and genres, not imprints).
   # Free RSS per channel; wrong handles show up in ⚙ feed health.
   youtube_channels:
@@ -278,6 +280,9 @@ sources:
     kexp: true
     pages: 12                # KEXP plays are paged back (200 a page) from the newest to the last run's airdate cursor; at most this many pages
     somafm: [poptron, indiepop]   # channel ids from somafm.com URLs, e.g. somafm.com/poptron
+    # SomaFM and DI.FM only tell the last hour or so. The `spins` job of discover.yml asks every hour and logs the
+    # plays (data/cache/spins.json, kept by actions/cache, not committed); a build reads the last `log_days` of it.
+    log_days: 2
   # NTS Radio: the tracklists of the newest episodes of the shows below (aliases from nts.live/shows/<alias>);
   # only plays by profile artists are kept, as sightings dated by the broadcast.
   nts:
@@ -433,6 +438,34 @@ ranking:
   # Hide anything already in your year playlists, saved or skipped from the site.
   hide_seen: true
 
+# ---------- The keep model: how likely each card is to be kept (discovery/model.py) ----------
+# The weights above were chosen; these are fitted. Every build fits a logistic regression on every rated card the
+# history files still describe (your record with the act, its place on the station and in the playlists, how the
+# profile knows it, the release year, every source by name, what the title says, how the feed has been going) and
+# first proves it on the newest fifth of them, which it has not seen: on 2026-12-04 it put a kept card above a
+# skipped one 73% of the time against the score's 65%. A model that does not beat the score by `min_auc_gain` that
+# day stands down and the score ranks, as before. For an act the station plays, the model's probability is the rank
+# (× 10, so the scale reads like the score's); newcomers keep their own lane and their own ranking.
+model:
+  enabled: true
+  min_outcomes: 1500       # rated cards (with their history row) below which there is no model
+  min_keeps: 150
+  min_count: 25            # a source needs this many rated cards before it gets a weight of its own
+  half_life_days: 45       # an outcome this old counts half in the fit: the probabilities follow this month's keep rate
+  holdout: 0.2             # the newest share of the outcomes the model is tested on before it is trusted
+  min_auc_gain: 0.01       # held-out AUC over the score's that it must show to rank the day
+
+# ---------- The day's bar: a day stops where the keeps do (build.quality_day) ----------
+# With a model, a card by an act the station plays joins the day only when it is at least `floor` × your keep rate of
+# the last two weeks likely to be kept. Walked forward over 2026-11-17 → 12-04 (each day scored by a model fitted on
+# the days before it), the cards under 0.6 × were kept 7% of the time — a quarter of every day for 8% of its keeps —
+# and the bands just above it 14% and up. They wait rather than vanish: every build works their chance out again.
+quality:
+  enabled: true
+  floor: 0.6               # × the recent keep rate: 0.6 × 22% ≈ 13% on 2026-12-04
+  min_cards: 150           # a thin day is still a day: with fewer vetted cards over the bar, the best under it come back
+  long_shots: 0.05         # this share of the day is drawn from under the bar anyway, so the model can learn it was wrong
+
 # ---------- Newcomers: acts the station has never played (discovery/newcomers.py) ----------
 # A vetted act is kept far more often than a new one (26–37% against a few percent), so ranked together the new acts
 # would never be seen. The day is two lists instead: the acts the station plays (or that are in your profile and
@@ -473,7 +506,8 @@ rotation:
   max_scale: 3.0
   prior: 4
   new_release_days: 14     # a release dated this recently never waits: a favourite's new single is news today
-  min_cards: 360           # a day shorter than this takes the best waiting songs back early (one per act first): ~400 is the day
+  min_cards: 240           # a day shorter than this takes the best waiting songs back early (one per act first). 360 until
+                           # 2026-12-04, when a day was 400 cards whatever was in it; the day's bar (`quality`) sizes it now
 
 # ---------- Backfill: when the current timeframe runs thin, look further back ----------
 # The artist-watch sources (YouTube Music, Deezer, MusicBrainz) return releases back to `years` years ago for your

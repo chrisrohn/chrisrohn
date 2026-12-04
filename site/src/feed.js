@@ -168,7 +168,15 @@ export function renderMeta() {
   const carried = f.carried ? ` · ${f.carried} still waiting from earlier days` : "";
   // acts new to the station, spread through the day (discovery/newcomers.py)
   const fresh = f.newcomers?.shown ? ` · ${f.newcomers.shown} by acts new to the station` : "";
-  $("#meta").textContent = `${f.count} candidates${fresh}${fill}${carried}${turns} · ${f.new_today} new today · built ${when ? relTime(when) : "?"} · profile: ${f.profile?.counts?.direct ?? "?"} artists + ${f.profile?.counts?.similar ?? "?"} similar + ${f.profile?.counts?.genre ?? 0} from your genres`;
+  // the keep model's reading of the day (discovery/model.py, build.quality_day): what it should yield, and what waits under the bar
+  const q = f.quality?.enabled ? f.quality : null;
+  const yieldOf = q?.expected_keeps ? ` · ≈ ${Math.round(q.expected_keeps)} keeps expected` : "";
+  const held = q?.held ? ` · ${q.held} under a ${Math.round(100 * (q.bar || 0))}% chance wait` : "";
+  $("#meta").textContent = `${f.count} candidates${yieldOf}${held}${fresh}${fill}${carried}${turns} · ${f.new_today} new today · built ${when ? relTime(when) : "?"} · profile: ${f.profile?.counts?.direct ?? "?"} artists + ${f.profile?.counts?.similar ?? "?"} similar + ${f.profile?.counts?.genre ?? 0} from your genres`;
+  // Last.fm refusing the station's key: the profile is carried from its last good build and the newcomer source is dry
+  const lf = f.profile?.lastfm; const notice = $("#notice");
+  notice.hidden = !(lf && lf.ok === false);
+  if (!notice.hidden && lf) notice.innerHTML = `Last.fm has refused the station's API key since ${esc(lf.since || "?")}${lf.error ? ` (${esc(lf.error)})` : ""}. The taste profile is carried from its last good build${lf.snapshot ? ` (${esc(lf.snapshot.slice(0, 10))})` : ""} and no new similar-artist tracks are being found. Check the key at <a href="https://www.last.fm/api/accounts" target="_blank" rel="noopener">last.fm/api/accounts</a> and the repository's <code>LASTFM_API_KEY</code> secret.`;
   // Two different pieces of news, and the day's feed being late is the common one: it deserves its own words rather
   // than a screen that just says there is nothing to rate. Anything past STALE_AFTER_MS is a real breakage.
   const stale = $("#stale"); const age = when ? Date.now() - when.getTime() : 0;

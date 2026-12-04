@@ -11,6 +11,8 @@ export interface FeedItem {
   backfill?: boolean;   // an older release the build pulled in because the current timeframe was thin
   carried?: string | null;   // an unrated card from an earlier day, back in today's list: the day it was first shown
   newcomer?: boolean;   // by an act the station has never played, in the day's newcomer share
+  p?: number;           // the keep model's chance (0–1) that this card gets kept; absent when no model ranked the day
+  long_shot?: boolean;  // under the day's bar, shown anyway: one of the few that keep the model honest
   _pick?: boolean; _year?: string | number | null; _skipped?: boolean;
   plays?: number; loved?: boolean; first_played?: string | null; last_played?: string | null;   // catalog items: Last.fm play count, loved track, when the station first and last played it
   _concert?: boolean;   // a concert row's most popular song (concerts.js): playable, never rated
@@ -35,6 +37,12 @@ export interface Concerts {
 }
 export interface Catalog { generated_at: string; candidates: number; count: number; playable?: number; undated: number; pending?: number; sources: string[]; years: Record<string, { playlist: number; candidates: number }>; audio?: { audio: number; video: number; unknown: number };
   history?: { fetched_at?: string | null; tracks: number; scrobbles?: number | null; dated?: number; walked_back_to?: string | null; complete?: boolean }; items: FeedItem[] }
+/** The keep model the build fitted on every rated card (discovery/model.py): how it did on the newest cards it had not seen. */
+export interface KeepModelReport {
+  outcomes: number; kept: number; since?: string | null; holdout: number; holdout_from?: string | null; auc: number; auc_score: number;
+  top_half_keeps?: number; top_half_keeps_score?: number; base: number; features?: number;
+  calibration?: Array<{ n: number; said: number; kept: number }>; strongest?: Array<[string, number]>;
+}
 export interface LearnedRow { n: number; k: number; rate: number; adj: number }
 export interface LearnedSummary { outcomes: number; kept: number; skipped: number; keep_rate: number; since?: string | null; sources: Record<string, LearnedRow>; tags: Record<string, LearnedRow>; kinds?: Record<string, LearnedRow> }
 export interface Feed {
@@ -48,13 +56,16 @@ export interface Feed {
     videos_playlist_id?: string; videos?: { with_video: number; no_video: number; pending: number } };   // the music-video playlist, and how many cards know their video side
   picks?: Array<{ artist: string; title: string; videoId?: string | null; year?: string; thumbnail?: string | null; album?: string | null }>;
   learned?: LearnedSummary;
+  model?: KeepModelReport | null;   // absent or null: the day is ranked by the hand-weighted score, as before
+  // the day's bar (discovery/build.py quality_day): vetted cards under `bar` chance of a keep wait, bar a few long shots
+  quality?: { enabled: boolean; bar?: number; keep_rate?: number; over_bar?: number; thin_day?: number; long_shots?: number; held?: number; expected_keeps?: number | null };
   feed_health?: Record<string, { ok: boolean; entries: number; kept: number; error?: string | null }>;
   recent_since?: number;        // the earliest year "new releases only" still counts as recent (the backfill window)
   newcomers?: { shown: number; fitting: number; unfitting: number; share: number };   // acts new to the station in the day (discovery/newcomers.py)
   carried?: number; carryover_held?: number;   // unrated cards from earlier days back in today's list, and how many are remembered
   fresh_playable?: number; backfill?: number; backfill_candidates?: number;   // how much of the day came from the current timeframe, and what filled it
   rotation?: { enabled: boolean; waiting: number; acts: number; cooling: number; over_quota: number; per_artist: number; cooldown_days: number };   // songs waiting so other acts get a turn
-  lastfm_user?: string; repo?: string; profile?: { built_at?: string; counts?: Record<string, number> }; sources?: string[]; blogs?: string[]; items: FeedItem[];
+  lastfm_user?: string; repo?: string; profile?: { built_at?: string; counts?: Record<string, number>; lastfm?: { ok: boolean; calls?: number; failed?: number; error?: string | null; since?: string | null; snapshot?: string | null } | null }; sources?: string[]; blogs?: string[]; items: FeedItem[];
 }
 export interface Rated {
   // "wrong": the card's YouTube match plays something else — the song itself was not judged; hidden while the build

@@ -14,7 +14,7 @@ import { state, items, hiddenBy } from "./state.js";
 /** @typedef {{outcomes: number, kept: number, skipped: number, passed: number, wrong: number, keep_rate: number, sources: Record<string, Row>, tags: Record<string, Row>, artists: Record<string, Row>, kinds: Record<string, Row>}} Learned */
 /** @typedef {"sources" | "tags" | "artists" | "kinds"} Family */
 
-export const PERSONAL_WEIGHT = 1.0;
+export const PERSONAL_WEIGHT = 1.0, MODEL_WEIGHT = 0.4;
 const GRACE_DAYS = 3, PASS_WEIGHT = 0.35, PRIOR = 8, MIN_EXPOSURES = 3, CAP = 1.5;
 
 import { norm } from "./dom.js";
@@ -120,8 +120,15 @@ export function personal(it) {
   perItem.set(it.id, res);
   return res;
 }
+/** A card the build's keep model scored (discovery/model.py): its score is ten times its chance of being kept, and
+ * that chance was already worked out from this account's verdicts on the act, the source and the kind of act.
+ * Newcomers carry a chance too, but keep the hand-weighted score. @param {FeedItem} it */
+export const modelScored = it => it.p != null && !it.newcomer && !it._pick;
+/** How much of the personal adjustment a card gets: all of it on the hand-weighted score; a share on a model-scored
+ * card, where only what the build could not know yet (today's thumbs) is news and the rest would be counted twice. */
+export const weightOf = (/** @type {FeedItem} */ it) => modelScored(it) ? MODEL_WEIGHT : PERSONAL_WEIGHT;
 /** The build's score plus what this account has taught the site. @param {FeedItem} it */
-export const scoreOf = it => it._pick ? it.score : it.score + PERSONAL_WEIGHT * personal(it).adj;
+export const scoreOf = it => it._pick ? it.score : it.score + weightOf(it) * personal(it).adj;
 
 /** Keeps, skips and wrong-video flags per week for the stats panel, newest first. @param {number} weeks */
 export function keepsByWeek(weeks = 8) {
