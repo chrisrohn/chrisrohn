@@ -34,7 +34,7 @@ export async function yt(method, path, { params = {}, body, why, detail, _retrie
       }
       if (r.status === 403 && /quota/i.test(msg)) throw new Error(msg + " — daily YouTube API quota reached; try again after midnight Pacific");
       if (r.status === 403 && path.startsWith("/playlistItems") && method === "POST") throw new Error("YouTube refused to add to that playlist for this sign-in. Collaborative playlists can only be edited through the API by the channel that owns them (@indiedisco) — sign out and sign in again choosing that channel, or make the playlist owner account a curator.");
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), { status: r.status });
     }
     record(r);
     return j;

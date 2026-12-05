@@ -572,7 +572,10 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
             elif earliest_added and int(earliest_added[:4]) < int(y):
                 reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
             elif y not in ctx["playlists"]:
-                reviews.append(_review(song, take, "no-playlist", f"verified {y} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y), link=vd.get("link")))
+                # "keep as is" is the only answer the tab offers here (there is nowhere to move it to): once given,
+                # the question is not asked again every night
+                if not keep_all:
+                    reviews.append(_review(song, take, "no-playlist", f"verified {y} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y), link=vd.get("link")))
             elif opts["move_to_verified_year"]:
                 target, move_note = y, f"filed in {y}: {'its own release' if take != 'original' else 'the earliest release of the song'} ({vd['source']}, {vd['strength']})"
         if keep_all:

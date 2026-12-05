@@ -1846,19 +1846,24 @@ test("background play: a pause the browser makes while the page is hidden is ans
 test("Cleanup: the nightly clean-up's report — last night's changes undoable, its questions answered, its spend counted in the day's quota", async ({ browser }) => {
   const feed = await fetch("http://127.0.0.1:8765/data/feed.json").then(r => r.json());
   const y = Object.keys(feed.youtube.playlists).sort().reverse()[1]; const pid = feed.youtube.playlists[y];
+  const y2 = Object.keys(feed.youtube.playlists).sort().reverse()[2]; const pid2 = feed.youtube.playlists[y2];
   const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
-  const nightly = { version: 1, generated_at: new Date().toISOString(), day, mode: "live", sign_in: "ok", channel: "Indie Discotheque", units: 1234, budget: 40000,
+  const nightly = { version: 1, generated_at: new Date(Date.now() - 7 * 3600e3).toISOString(), day, mode: "live", sign_in: "ok", channel: "Indie Discotheque", units: 1234, budget: 40000,
     library: { rows: 100, songs: 90, takes: 95, checked: 100, unplayable: 3, videos: 4 }, years: { looked_tonight: 12, verified: 60 },
     done: { dupes: 1 }, writes: 1, failed: 0, stopped: "", pending: { moves: 2 }, waiting: { "year re-check under the current rules": 5 },
     categories: { dupes: "songs cut to one copy of each take", moves: "songs moved to their verified year" },
     changes: [], recent: [{ at: new Date().toISOString(), op: "delete", playlistId: pid, year: y, videoId: "radioE", item: "PLI-r", key: "songR", artist: "Roosevelt", title: "Lovers", take: "original", cat: "dupes", why: "the radio edit: the regular version stays" }],
     review: [{ key: "songT", artist: "Z", title: "Tune", take: "original", issue: "weak-year", detail: "MusicBrainz search says 2020, but nothing corroborates it: check before moving", year: 2020,
-      copies: [{ year: y, playlistId: pid, videoId: "tuneA", item: "PLI-t", title: "Tune", take: "", form: "regular", audio: true, why: null, seconds: 200 }] }],
-    review_count: 1, plan: [{ key: "songM", artist: "A", title: "B", take: "original", cat: "moves", units: 100, why: ["filed in 2019: the earliest release of the song (MusicBrainz recording, strong)"], ops: [{ op: "insert", year: "2019", videoId: "m1", why: "" }, { op: "delete", year: y, videoId: "m1", why: "" }], keep: {} }] };
+      copies: [{ year: y, playlistId: pid, videoId: "tuneA", item: "PLI-t", title: "Tune", take: "", form: "regular", audio: true, why: null, seconds: 200 }] },
+    { key: "songD", artist: "D", title: "Dead", take: "original", issue: "no-replacement", detail: "will not play (blocked in the region) and no playable upload of this take was found",
+      copies: [{ year: y, playlistId: pid, videoId: "deadA", item: "PLI-d", title: "Dead", take: "", form: "regular", audio: true, why: "blocked", seconds: 200 }] },
+    { key: "songV", artist: "V", title: "Moved", take: "original", issue: "weak-year", detail: `Apple Music says ${y2}, but nothing corroborates it: check before moving`, year: Number(y2),
+      copies: [{ year: y, playlistId: pid, videoId: "moveA", item: "PLI-stale", title: "Moved", take: "", form: "regular", audio: true, why: null, seconds: 200 }] }],
+    review_count: 3, plan: [{ key: "songM", artist: "A", title: "B", take: "original", cat: "moves", units: 100, why: ["filed in 2019: the earliest release of the song (MusicBrainz recording, strong)"], ops: [{ op: "insert", year: "2019", videoId: "m1", why: "" }, { op: "delete", year: y, videoId: "m1", why: "" }], keep: {} }] };
   const ctx = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1280, height: 900 } });
   await ctx.addInitScript(([hash]) => {
     localStorage.setItem("id:auth", JSON.stringify({ email: "curator@example.com", name: "Curator", hash }));
-    localStorage.setItem("id:settings", JSON.stringify({ introDismissed: true, installDismissedAt: Date.now(), deck: false }));
+    if (!localStorage.getItem("id:settings")) localStorage.setItem("id:settings", JSON.stringify({ introDismissed: true, installDismissedAt: Date.now(), deck: false }));   // a reload keeps what was decided
     sessionStorage.setItem("id:token", JSON.stringify({ access_token: "test-token", expires_at: Date.now() + 3600e3 }));
   }, [feed.google.curator_hashes[0]]);
   const page = await ctx.newPage();
@@ -1871,6 +1876,9 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
     const req = route.request(); const u = new URL(req.url()); calls.push({ method: req.method(), path: u.pathname, body: req.postData() });
     if (u.pathname.startsWith("/drive/") || u.pathname.startsWith("/upload/")) return route.fulfill({ json: { files: [], id: "drive-1" } });
     if (u.pathname === "/youtube/v3/playlistItems" && req.method() === "POST") return route.fulfill({ json: { id: "PLI-back" } });
+    // the playlists as they are now, not as last night's report has them: the row to move sits under a new id
+    if (u.pathname === "/youtube/v3/playlistItems" && req.method() === "GET" && u.searchParams.get("videoId")) return route.fulfill({ json: { items: u.searchParams.get("playlistId") === pid && u.searchParams.get("videoId") === "moveA" ? [{ id: "PLI-new" }] : [] } });
+    if (u.pathname === "/youtube/v3/playlistItems" && req.method() === "DELETE") return u.searchParams.get("id") === "PLI-new" ? route.fulfill({ status: 204, body: "" }) : route.fulfill({ status: 404, json: { error: { message: "Playlist item not found." } } });
     return route.fulfill({ status: 404, json: { error: { message: "unexpected " + u.pathname } } });
   });
   await page.goto("/index.html?view=cleanup");
@@ -1879,20 +1887,49 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   await expect(box).toBeVisible();
   await expect(box).toContainText("1 songs cut to one copy of each take · 1 writes, 1,234 YouTube units");
   await expect(box).toContainText("Signed in as Indie Discotheque");
-  await expect(box).toContainText("2 fixes for the next nights (2 songs moved to their verified year) · waiting: 5 year re-check under the current rules · 1 for you to decide");
+  await expect(box).toContainText("2 fixes for the next nights (2 songs moved to their verified year) · waiting: 5 year re-check under the current rules · 3 for you to decide");
   await expect(page.locator("#cl-quota")).toContainText("~1,234 of");   // the server's spend counts against the same project's quota
   // a question: the year is right as filed — remembered as a hold the next night honours
   const q = box.locator('[data-nkey="songT"]');
   await expect(q).toContainText("maybe in the wrong year");
   await q.locator("button[data-nhold]").click();
   await expect(q).toHaveCount(0);
+  await expect(box.locator(".cl-nightly-review summary")).toHaveText("For you to decide (2)");
+  // a copy that will not play and has no replacement: kept as it is
+  await box.locator('[data-nkey="songD"] button[data-nhold]').click();
+  await expect(box.locator('[data-nkey="songD"]')).toHaveCount(0);
+  // the report is only written once a night: drawing the tab again must not bring an answered question back
+  await page.click(".tab[data-view=feed]");
+  await page.click(".tab[data-view=cleanup]");
+  await expect(box.locator(".cl-nightly-review .dupe")).toHaveCount(1);
+  await expect(box).toContainText("1 for you to decide");
+  // a move whose row has changed since the report: looked up again by its video instead of failing on the old id
+  const mv = box.locator('[data-nkey="songV"]');
+  const before = calls.length;   // the page's own reads at start-up are not part of the move
+  await mv.locator("button[data-nmove]").click();
+  await expect(mv).toHaveCount(0);
+  await expect(page.locator(".toast")).toContainText(`Moved to ${y2}`);
+  const moved = calls.slice(before).filter(c => c.path === "/youtube/v3/playlistItems").map(c => c.method);
+  expect(moved).toEqual(["GET", "POST", "DELETE", "GET", "DELETE"]);   // in the target already? add · the stale id · where is it now? · gone
+  expect(JSON.parse(calls.find(c => c.method === "POST").body).snippet).toMatchObject({ playlistId: pid2, resourceId: { videoId: "moveA" } });
+  await expect(box).toContainText("every question answered");
+  calls.length = 0;
   // undo a removal: added back, and kept from now on
   await box.locator("summary", { hasText: "Recent changes" }).click();
   await box.locator("button[data-nundo]").click();
   await expect(box.locator("button[data-nundo]")).toHaveText("added back");
   const add = calls.find(c => c.method === "POST"); expect(JSON.parse(add.body).snippet).toMatchObject({ playlistId: pid, resourceId: { videoId: "radioE" } });
   const marks = JSON.parse(await page.evaluate(() => localStorage.getItem("id:settings") || "{}")).dupesDone;
-  expect(marks).toEqual(expect.arrayContaining(["songT|yearok", "songR|keep"]));
+  expect(marks).toEqual(expect.arrayContaining(["songT|yearok", "songD|keep", "songR|keep"]));
+  expect(marks.some(m => m.startsWith(`songV|nmoved|original|${y2}|`))).toBe(true);
+  // … and neither does a reload, until a newer report is in: then a move that did not hold is asked about again
+  await page.reload();
+  await expect(box).toContainText("every question answered");
+  await expect(box.locator(".cl-nightly-review")).toHaveCount(0);
+  nightly.generated_at = new Date(Date.now() + 60e3).toISOString();
+  await page.reload();
+  await expect(box.locator(".cl-nightly-review .dupe")).toHaveCount(1);
+  await expect(box.locator('[data-nkey="songV"]')).toBeVisible();
   expect(errors).toEqual([]);
   await ctx.close();
 });

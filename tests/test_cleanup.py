@@ -411,3 +411,22 @@ def test_the_earliest_release_of_the_song_not_of_the_one_recording_identified(mo
     entry = Y.lookup_track(None, "Röyksopp", "Running To The Sea", util.load_config())
     vd = Y.verdict(entry)
     assert vd["year"] == 2012 and vd["strength"] == "strong"                  # the single, two years before the album
+
+
+def test_a_question_answered_with_keep_as_is_is_not_asked_again(box):
+    """A verified year with no playlist can only be answered "keep as is": the hold must end the question, like the
+    year hold ends a year question (2026-12-05: sixteen of them came back every night)."""
+    pl = {"PL19": [], "PL20": [row("s1", "m1", "Magic Fly", "Space - Topic"), row("s2", "t1", "Shooting Holes", "Twin Shadow - Topic", added="2022-01-01T00:00:00Z")], "PL21": []}
+    f = {"m1": facts("Magic Fly", "Space - Topic"), "t1": facts("Shooting Holes", "Twin Shadow - Topic")}
+    write_json(Y.YEAR_CACHE, {item_key("Space", "Magic Fly"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 1977, "discogs": 1977}},
+                              item_key("Twin Shadow", "Shooting Holes"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021}}})
+    report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True)
+    asked = {r["title"]: r for r in report["review"]}
+    assert asked["Magic Fly"]["issue"] == "no-playlist" and asked["Magic Fly"]["year"] == 1977
+    write_json(cleanup.RATINGS_PATH, {"cleanup": {"holds": [f"{asked['Magic Fly']['key']}|keep"]}})
+    report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True, force=True)
+    assert "Magic Fly" not in {r["title"] for r in report["review"]} and not report["plan"]
+    # and a year question ends with the year hold
+    assert asked["Shooting Holes"]["issue"] == "later-year"
+    write_json(cleanup.RATINGS_PATH, {"cleanup": {"holds": [f"{asked['Magic Fly']['key']}|keep", f"{asked['Shooting Holes']['key']}|yearok"]}})
+    assert cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True, force=True)["review"] == []
