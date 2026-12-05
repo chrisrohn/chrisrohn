@@ -40,31 +40,95 @@ MB_API = "https://musicbrainz.org/ws/2"
 ARTIST_CACHE_PATH = CACHE_DIR / "artists.json"
 ARTIST_CACHE_VERSION = 1   # bump when the keying (norm) or row shape changes: the file is then rebuilt, not misread
 PROFILE_PATH = DATA_DIR / "profile.json"
+# What the profile last learned from Last.fm while Last.fm was answering: every artist it knew through the charts, the
+# similar-artist and genre lookups (affinity, kind, MusicBrainz id, via) and the tag table. A rebuild that Last.fm
+# refuses is healed from it (heal_from_snapshot) instead of quietly losing all of that.
+LASTFM_SNAPSHOT_FILE = "profile_lastfm.json"      # beside profile.json
+LASTFM_SNAPSHOT_VERSION = 1
+LASTFM_MAX_FAILED_SHARE = 0.2   # more of a rebuild's Last.fm calls refused than this: the rebuild does not count as a good one
+
+
+# Last.fm's own error codes that mean "this key is refused", not "this one request failed": an invalid or suspended
+# key, a failed authentication, a rate limit. They come with HTTP 403 (429 for the rate limit) and a JSON body.
+LASTFM_REFUSALS = {4: "authentication failed", 10: "invalid API key", 26: "API key suspended", 29: "rate limit exceeded"}
+LASTFM_TRIP = 5   # refusals in a row after which the rest of the run stops asking (869 doomed requests on 2026-12-02)
 
 
 class LastFm:
+    """Last.fm's web API, one JSON request a call. It keeps count of what it was refused: `down` trips after
+    LASTFM_TRIP refusals in a row and every later call answers {} at once, `error` says why in Last.fm's own words,
+    and `status()` is what the profile, ⚙ feed health and the site's notice report. From 2026-12-01 every call of
+    every workflow came back 403 and nothing said so: the profile was rebuilt without its charts, tags and similar
+    artists, and the new-act source returned nothing for days."""
+
     def __init__(self, http: Http, api_key: str | None):
         self.http = http
         self.key = api_key
+        self.calls = 0          # requests that reached Last.fm (or its cache)
+        self.failed = 0         # … that came back refused or broken
+        self.refused = 0        # refusals in a row
+        self.down = False       # tripped: no more requests this run
+        self.error: str | None = None
 
     @property
     def enabled(self) -> bool:
         return bool(self.key)
 
+    @property
+    def available(self) -> bool:
+        """A key is set and Last.fm has not refused it this run."""
+        return bool(self.key) and not self.down
+
+    def status(self) -> dict:
+        """{"ok", "calls", "failed", "error"}: ok only when a key is set, something was asked and nothing tripped."""
+        return {"ok": bool(self.key) and not self.down and (self.calls == 0 or self.failed < self.calls), "calls": self.calls, "failed": self.failed,
+                "error": self.error if (self.down or self.failed) else (None if self.key else "LASTFM_API_KEY is not set")}
+
+    def _refusal(self, method: str, why: str) -> None:
+        self.failed += 1
+        self.refused += 1
+        self.error = why
+        if self.refused >= LASTFM_TRIP and not self.down:
+            self.down = True
+            log.error("last.fm refuses the key (%s): %d refusals in a row, no more requests this run. Check the key at https://www.last.fm/api/accounts "
+                      "and the LASTFM_API_KEY secret.", why, self.refused)
+        else:
+            log.warning("last.fm %s refused: %s", method, why)
+
     def call(self, method: str, *, cache: bool = True, **params: Any) -> dict:
-        """One Last.fm request as JSON; {} on any failure (logged). `cache=False` for pages that would only bloat
-        the HTTP cache (the scrobble log)."""
-        if not self.key:
+        """One Last.fm request as JSON; {} on any failure (logged, never with the request URL: it carries the key).
+        `cache=False` for pages that would only bloat the HTTP cache (the scrobble log)."""
+        if not self.key or self.down:
             return {}
         params.update({"method": method, "api_key": self.key, "format": "json"})
+        self.calls += 1
         try:
             data = self.http.get(LASTFM_API, params=params, cache=cache)
         except Exception as exc:  # noqa: BLE001
-            log.warning("last.fm %s failed: %s", method, exc)
+            resp = getattr(exc, "response", None)
+            status = getattr(resp, "status_code", None)
+            code, message = None, ""
+            try:
+                body = resp.json() if resp is not None else {}
+                code, message = body.get("error"), str(body.get("message") or "")
+            except Exception:  # noqa: BLE001
+                pass
+            if status in (401, 403, 429) or code in LASTFM_REFUSALS:
+                label = LASTFM_REFUSALS.get(code) or message.split(" - ")[0] or "refused"
+                self._refusal(method, f"HTTP {status}: {label}" + (f" (Last.fm error {code})" if code else ""))
+            else:
+                self.failed += 1
+                self.error = f"HTTP {status}" if status else type(exc).__name__
+                log.warning("last.fm %s failed: %s", method, self.error)
             return {}
         if isinstance(data, dict) and data.get("error"):
-            log.warning("last.fm %s error: %s", method, data.get("message"))
+            if data.get("error") in LASTFM_REFUSALS:
+                self._refusal(method, f"{LASTFM_REFUSALS[data['error']]} (Last.fm error {data['error']})")
+            else:
+                self.failed += 1
+                log.warning("last.fm %s error: %s", method, data.get("message"))
             return {}
+        self.refused = 0
         return data or {}
 
     def top_artists(self, user: str, period: str, limit: int = 0) -> list[dict]:
@@ -482,9 +546,11 @@ def build_profile(cfg: dict, http: Http) -> dict:
             entry["via"].append(via)
 
     # 1. Last.fm top artists across periods (rank-decayed weight)
+    charts = 0     # period charts Last.fm answered: none with a key set means it is refusing, and the snapshot stands in below
     if lastfm.enabled:
         for period, pw in (pcfg.get("lastfm_periods") or {}).items():
             arts = lastfm.top_artists(user, period, int(pcfg.get("lastfm_top_artists_limit", 300)))
+            charts += bool(arts)
             log.info("last.fm %s: %d artists", period, len(arts))
             for i, a in enumerate(arts):
                 w = pw * (1.0 / math.log2(i + 2))
@@ -581,13 +647,36 @@ def build_profile(cfg: dict, http: Http) -> dict:
     genre = genre_artists(lastfm, tags, pcfg, set(direct) | set(similar))
 
     artists = {**genre, **similar, **direct}
+    built_at = utcnow().isoformat()
+    # Did Last.fm answer? A good rebuild refreshes the snapshot of its side; one it refused (no chart, the breaker
+    # tripped, or too many calls failed) is healed from the snapshot, so an outage freezes that side of the taste
+    # profile where it stood instead of deleting it. The playlists, the play history and the seeds are live either way.
+    status = lastfm.status()
+    good = lastfm.enabled and charts > 0 and not lastfm.down and status["failed"] <= LASTFM_MAX_FAILED_SHARE * max(1, status["calls"])
+    prev = (read_json(PROFILE_PATH, None) or {}).get("lastfm") or {}
+    if good:
+        write_lastfm_snapshot(artists, tags, built_at)
+        lastfm_state = {"ok": True, "calls": status["calls"], "failed": status["failed"]}
+    else:
+        snap = read_lastfm_snapshot()
+        if snap:
+            artists, tags = heal_from_snapshot(artists, tags, snap, pcfg)
+        why = status["error"] or ("no chart came back" if lastfm.enabled else "LASTFM_API_KEY is not set")
+        lastfm_state = {"ok": False, "calls": status["calls"], "failed": status["failed"], "error": why,
+                        "since": prev.get("since") if prev.get("ok") is False and prev.get("since") else built_at[:10],
+                        "snapshot": (snap or {}).get("built_at")}
+        log.error("profile: Last.fm did not answer (%s). %s", why, f"Its side of the profile is carried forward from {snap.get('built_at', '?')[:10]}." if snap
+                  else "No earlier snapshot of its side exists: this profile has no charts, learned tags or similar artists.")
     mb_index = {e["mbid"]: n for n, e in artists.items() if e.get("mbid")}
-    n_saved_kind = sum(1 for e in direct.values() if e["kind"] == "saved")
+    kinds: dict[str, int] = defaultdict(int)
+    for e in artists.values():
+        kinds[e["kind"]] += 1
     profile = {
-        "built_at": utcnow().isoformat(),
+        "built_at": built_at,
         "version": PROFILE_VERSION,
         "lastfm_user": user,
-        "counts": {"direct": len(direct) - n_saved_kind, "library": n_saved_kind, "similar": len(similar), "genre": len(genre), "tags": len(tags), "saved": len(saved)},
+        "counts": {"direct": kinds["direct"], "library": kinds["saved"], "similar": kinds["similar"], "genre": kinds["genre"], "tags": len(tags), "saved": len(saved)},
+        "lastfm": lastfm_state,
         "artists": artists,
         "mbid_index": mb_index,
         "tags": tags,
@@ -598,6 +687,51 @@ def build_profile(cfg: dict, http: Http) -> dict:
     write_json(PROFILE_PATH, profile, compact=True)
     log.info("profile: %s", profile["counts"])
     return profile
+
+
+LASTFM_KINDS = ("direct", "similar", "genre")   # the kinds Last.fm has a hand in; "saved" comes from the playlists alone
+
+
+def write_lastfm_snapshot(artists: dict[str, dict], tags: dict[str, float], built_at: str) -> None:
+    """Remember Last.fm's side of a good profile: the artists of the kinds it shapes, and the tag table."""
+    rows = {n: [e.get("name"), e.get("affinity"), e.get("kind"), e.get("mbid"), e.get("via") or []] for n, e in artists.items() if e.get("kind") in LASTFM_KINDS}
+    write_versioned(PROFILE_PATH.parent / LASTFM_SNAPSHOT_FILE, LASTFM_SNAPSHOT_VERSION, {"built_at": built_at, "artists": rows, "tags": dict(tags)})
+
+
+def read_lastfm_snapshot() -> dict | None:
+    snap = read_versioned(PROFILE_PATH.parent / LASTFM_SNAPSHOT_FILE, LASTFM_SNAPSHOT_VERSION, None)
+    return snap if isinstance(snap, dict) and snap.get("artists") else None
+
+
+def heal_from_snapshot(artists: dict[str, dict], tags: dict[str, float], snap: dict, pcfg: dict) -> tuple[dict[str, dict], dict[str, float]]:
+    """A profile built while Last.fm refused, with Last.fm's side restored from the last good build.
+
+    An artist the snapshot knows keeps the standing it had there: its affinity (the charts were part of it), its
+    `via` (the Concerts tab reads the 12-month chart off it) and its MusicBrainz id (the MusicBrainz artist watch
+    only asks artists that have one; 3,227 had on 2026-11-28, 601 after the refused rebuild of 12-02). The similar
+    and genre artists come back unless today's build knows them better. Everything today's build found by itself —
+    a new act in the playlists or the play history — stays as built. The tag table is the snapshot's, with the
+    config's penalties as they are now."""
+    out = dict(artists)
+    for n, row in (snap.get("artists") or {}).items():
+        try:
+            name, affinity, kind, mbid, via = row
+        except (TypeError, ValueError):
+            continue
+        cur = out.get(n)
+        if cur is None:
+            out[n] = {"name": name, "affinity": affinity, "kind": kind, "mbid": mbid, "via": list(via or [])}
+            continue
+        if kind == "direct":
+            # known to both: the snapshot's affinity had the charts in it; today's sources are added to its `via`
+            merged_via = list(via or []) + [v for v in (cur.get("via") or []) if v not in (via or [])]
+            out[n] = {**cur, "affinity": affinity, "kind": "direct", "mbid": cur.get("mbid") or mbid, "via": merged_via}
+        elif not cur.get("mbid") and mbid:
+            out[n] = {**cur, "mbid": mbid}
+    healed = dict(snap.get("tags") or {}) or dict(tags)
+    for t, p in (pcfg.get("tag_penalties") or {}).items():
+        healed[norm(t)] = float(p)
+    return out, healed
 
 
 def load_profile() -> dict:

@@ -36,6 +36,7 @@ import html
 from datetime import date, timedelta
 
 from . import carryover, newcomers
+from . import model as keep_model
 from .history import StationHistory
 from .learn import learn_from_history, load_ratings, merge_ratings, public_summary, wrong_videos
 from .models import Item
@@ -71,6 +72,13 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     # the station's whole Last.fm history: how often each act has been played, ever (history.py); scoring rewards the
     # acts it plays and holds back the ones it never has
     profile["history"] = StationHistory.load(reference=int((cfg.get("profile") or {}).get("history_reference_plays", 500)))
+    # the keep model: how likely each card is to be kept, fitted on every rated card and tested on the newest of them
+    # before it is trusted (model.py). None when it has not earned its place today; the score then ranks, as before
+    try:
+        profile["model"] = keep_model.train(cfg, profile, ratings, SITE_DATA_DIR / "history")
+    except Exception as exc:  # noqa: BLE001 — a model that cannot be fitted must never cost the day its feed
+        log.exception("keep model: training failed (%s); ranking by the score", exc)
+        profile["model"] = None
     state = read_json(STATE_PATH, {"first_seen": {}})
     first_seen: dict[str, str] = state.setdefault("first_seen", {})
 
@@ -187,9 +195,16 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     items = diversify(items, cfg)
     # the second scoring pass can move an item below the floor (a merge changed its sources, a repeat penalty)
     items = [i for i in items if i.score >= floor]
+    # the day stops where the keeps do: the vetted cards the model gives too small a chance wait (quality_day), and
+    # the day is as long as what is left, with the newcomers' share on top — not 400 whatever is in it
+    items, quality, day_size = quality_day(items, cfg, profile, max_items)
     # the day: the best vetted cards, and the best newcomers that fit the format spread evenly among them
-    items, lane = newcomers.compose(items, cfg, profile, max_items)
+    items, lane = newcomers.compose(items, cfg, profile, day_size)
     verify_years(items, cfg, http, deadline)
+    # a verified year can differ from the one the source stated (a reissue, a remaster), and the year is part of what
+    # the model knows: the day's cards are given their final chance and order now that every year is the song's own
+    items = settle(items, profile)
+    quality["expected_keeps"] = round(sum(i.keep_p or 0.0 for i in items), 1) if profile.get("model") else None
     held_over = carryover.remember(cfg, items, ratings)
     # the duplicate report is derived from the profile's raw playlist scan on every build, so a change to what
     # counts as a duplicate never waits for the next profile rebuild
@@ -262,10 +277,11 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
         },
         "picks": profile.get("picks") or [],
         "learned": public_summary(profile["learned"]),
-        "feed_health": _feed_health(),
+        "feed_health": _feed_health(profile),
         "lastfm_user": cfg["station"]["lastfm_user"],
         "repo": cfg["station"].get("repo") or "",
-        "profile": {"built_at": profile.get("built_at"), "counts": profile.get("counts")},
+        # `lastfm` says whether Last.fm answered the profile build; when it refused, the site says so on the Feed
+        "profile": {"built_at": profile.get("built_at"), "counts": profile.get("counts"), "lastfm": profile.get("lastfm")},
         "years": _year_range(cfg),
         "count": len(items),
         "new_today": sum(1 for i in items if first_seen.get(i.key) == today_s),
@@ -281,6 +297,10 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
         # acts new to the station in today's list, and how many newcomers fit the format or did not (newcomers.py)
         "newcomers": lane,
         "carryover_held": held_over,
+        # the keep model's report (held-out AUC against the old score's, calibration, the strongest features), or
+        # null on a day it did not rank; and what the day's bar did: how likely a card had to be, how many waited
+        "model": public_model(profile.get("model")),
+        "quality": quality,
         "sources": sorted({s.split(":")[0] for i in items for s in i.sources}),
         # the named feeds the site can switch off one by one: blogs by name (as before), stations and channels by
         # their full source label
@@ -294,6 +314,81 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     http.save()
     log.info("feed: %d items (%d new today)", payload["count"], payload["new_today"])
     return payload
+
+
+QUALITY_DEFAULTS = {"enabled": True, "floor": 0.6, "min_cards": 150, "long_shots": 0.05}
+
+
+def quality_day(items: list[Item], cfg: dict, profile: dict, max_items: int, today: date | None = None) -> tuple[list[Item], dict, int]:
+    """The day, cut where the keeps stop. Returns (the cards, what the bar did, how long the day is).
+
+    With a keep model (model.py), a card by an act the station plays joins the day when its chance of being kept is
+    at least `quality.floor` × your keep rate of the last two weeks (0.6 × 22% ≈ 13% on 2026-12-04). On the held-out
+    cards of 11-18 → 12-04 the fifth the model liked least was kept 6% of the time: a hundred cards a day for six
+    keeps. Those wait — nothing is lost, the sources bring them back every day and their chance is worked out afresh
+    (an act you start keeping lifts its other songs over the bar). Three things keep the bar honest:
+      * a thin day is still a day: with fewer than `min_cards` over the bar, the best under it come back, marked;
+      * a few of the cards under the bar are shown anyway (`long_shots`, a share of the day, drawn by the date so
+        a rebuild draws the same ones): a model that only ever sees what it liked can never learn it was wrong;
+      * the newcomers are not judged by it at all: they hold their share of the day in their own lane.
+    Without a model nothing is cut and the day is `max_items`, exactly as before."""
+    q = {**QUALITY_DEFAULTS, **((cfg.get("quality") or {}) if isinstance(cfg.get("quality"), dict) else {})}
+    model = profile.get("model")
+    if not model or not q.get("enabled", True):
+        return items, {"enabled": False}, max_items
+    today = today or date.today()
+    hist = profile.get("history")
+    new = [i for i in items if newcomers.is_newcomer(i, hist)]
+    est = sorted((i for i in items if not newcomers.is_newcomer(i, hist)), key=lambda i: (-(i.keep_p or 0.0), i.artist_norm))
+    bar = round(float(q["floor"]) * model.base, 4)
+    above = [i for i in est if (i.keep_p or 0.0) >= bar]
+    below = [i for i in est if (i.keep_p or 0.0) < bar]
+    thin = below[: max(0, int(q["min_cards"]) - len(above))]
+    rest = below[len(thin):]
+    for it in thin:
+        it.reasons.append("under the usual bar: a thin day")
+    n_long = min(len(rest), round(float(q["long_shots"]) * (len(above) + len(thin))))
+    long_shots = sorted(rest, key=lambda i: hashlib.sha1(f"{today.isoformat()}|{i.key}".encode()).hexdigest())[:n_long]
+    for it in long_shots:
+        it.long_shot = True
+        it.reasons.append("a long shot: shown to keep the ranking honest")
+    vetted = (above + thin + long_shots)[:max_items]
+    ncfg = cfg.get("newcomers") or {}
+    share = min(0.9, max(0.0, float(ncfg.get("share", 0.3)))) if ncfg.get("enabled", True) and new else 0.0
+    size = min(max_items, max(len(vetted), round(len(vetted) / (1.0 - share))))
+    held = len(rest) - len(long_shots)
+    stats = {"enabled": True, "bar": bar, "keep_rate": model.base, "over_bar": len(above), "thin_day": len(thin), "long_shots": len(long_shots), "held": held}
+    log.info("quality: %d vetted cards are at least %.0f%% likely to be kept (%.1f × your recent %.0f%%); %d under the bar wait, %d of them shown as long shots%s; the day is %d cards",
+             len(above), bar * 100, float(q["floor"]), model.base * 100, held + len(long_shots), len(long_shots),
+             f", {len(thin)} more back for a thin day" if thin else "", size)
+    return sorted(vetted + new, key=lambda i: (-i.score, i.artist_norm)), stats, size
+
+
+def settle(items: list[Item], profile: dict, today: date | None = None) -> list[Item]:
+    """The day's final order, once every year is verified: each vetted card's chance worked out again (the year is
+    part of it) and the list sorted by it, the newcomers spread through it as before. Without a model: as it was."""
+    model = profile.get("model")
+    if not model:
+        return items
+    today = today or date.today()
+    est = [i for i in items if not i.newcomer]
+    new = [i for i in items if i.newcomer]
+    for it in items:
+        it.keep_p = model.p(it, today)
+    for it in est:
+        it.score = round(10.0 * it.keep_p, 3)
+    est.sort(key=lambda i: (-i.score, i.artist_norm))
+    return newcomers.interleave(est, new)
+
+
+def public_model(model) -> dict | None:
+    """What feed.json says about the keep model: how many outcomes it was fitted on, how it did on the newest ones
+    it had not seen (against the old score), its calibration and its strongest features."""
+    if not model:
+        return None
+    r = model.report
+    return {k: r.get(k) for k in ("outcomes", "kept", "since", "holdout", "holdout_from", "auc", "auc_score", "top_half_keeps", "top_half_keeps_score",
+                                  "calibration", "base", "features", "strongest")}
 
 
 def _carried(cfg: dict, items: list[Item], profile: dict, ratings: dict, saved: dict, saved_videos: set[str]) -> list[Item]:
@@ -428,6 +523,12 @@ def _public_item(it: Item, first_seen: str | None) -> dict:
     d = it.to_dict()
     for k in _PRIVATE_FIELDS:
         d.pop(k, None)
+    # the chance the card is kept, as `p` (absent on a day no model ranked); a long shot says so only when it is one
+    p = d.pop("keep_p", None)
+    if p is not None:
+        d["p"] = round(p, 3)
+    if d.pop("long_shot", False):
+        d["long_shot"] = True
     if d.get("youtube"):
         d["youtube"] = {k: v for k, v in d["youtube"].items() if k not in _PRIVATE_YT_FIELDS and not (k in ("video", "videoKind") and not d["youtube"].get("video"))}
     d["links"] = {k: s for k, u in (d.get("links") or {}).items() if (s := safe_url(u))}
@@ -440,7 +541,8 @@ def _write_history(today_s: str, items: list[Item], keep_days: int = 90) -> None
     the rank and score each had, so a pass is only counted for what was on screen and the score can be calibrated."""
     hist = SITE_DATA_DIR / "history"
     rows = [{"id": i.key, "v": (i.youtube or {}).get("videoId"), "a": i.artist, "s": i.sources, "t": i.tags, "r": n + 1, "sc": round(i.score, 2), "y": i.year, "m": i.match_kind, "af": i.affinity,
-             "hp": i.station_plays, **({"c": i.carried} if i.carried else {}), **({"n": 1} if i.newcomer else {})}
+             "hp": i.station_plays, **({"c": i.carried} if i.carried else {}), **({"n": 1} if i.newcomer else {}),
+             **({"p": round(i.keep_p, 3)} if i.keep_p is not None else {}), **({"ls": 1} if i.long_shot else {})}
             for n, i in enumerate(items)]
     write_json(hist / f"{today_s}.json", {"date": today_s, "ids": [i.key for i in items], "items": rows}, compact=True)
     cutoff = (date.today() - timedelta(days=keep_days)).isoformat()
@@ -470,9 +572,16 @@ def _clean_tags(items: list[Item], profile: dict) -> None:
         it.tags = cleaned[:6]
 
 
-def _feed_health() -> dict:
+def _feed_health(profile: dict | None = None) -> dict:
+    """Every source's row for ⚙ → feed health, and one for Last.fm itself when the profile build was refused: the
+    profile is rebuilt every few days, so its trouble is carried here until a rebuild goes through."""
     from .sources import HEALTH
-    return dict(HEALTH)
+    out = dict(HEALTH)
+    lf = (profile or {}).get("lastfm") or {}
+    if lf.get("ok") is False:
+        out["last.fm (profile)"] = {"ok": False, "entries": int(lf.get("calls") or 0), "kept": 0,
+                                    "error": f"{lf.get('error') or 'refused'} since {lf.get('since') or '?'}; profile carried from {str(lf.get('snapshot') or 'nothing')[:10]}"[:120]}
+    return out
 
 
 def _year_range(cfg: dict) -> list[int]:

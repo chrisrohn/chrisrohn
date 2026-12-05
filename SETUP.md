@@ -32,7 +32,9 @@ always means the YouTube Music library playlists, `<year> | Indie Discotheque`, 
 2. **Settings → Pages → Build and deployment → Source: GitHub Actions.**
 3. **Settings → Actions → General → Workflow permissions: Read and write permissions.**
 4. **Settings → Secrets and variables → Actions → New repository secret**: `LASTFM_API_KEY` from
-   https://www.last.fm/api/account/create (instant, free, any app name). Optional but recommended: `DISCOGS_TOKEN`
+   https://www.last.fm/api/account/create (instant, free, any app name). If the site ever shows "Last.fm has
+   refused the station's API key", check the key at https://www.last.fm/api/accounts, create a new one if it is
+   gone, and replace the secret: the next build picks it up and the banner clears by itself. Optional but recommended: `DISCOGS_TOKEN`
    from a free Discogs account (Settings → Developers → Generate new token) — Discogs master years are the
    strongest source for original release dates of disco/electronic records. Recommended too: `LISTENBRAINZ_TOKEN`
    from a free ListenBrainz account (listenbrainz.org → sign in with a MusicBrainz account → *Settings* → copy the
@@ -524,6 +526,17 @@ Everything lives in `discovery/config.yaml`:
   many each contributes; `genre_top_tags` / `genre_artists_per_tag` / `genre_weight` — how many genres seed artists
   from Last.fm's tag charts, how deep, and how much that counts. Together these set how big the pool the artist
   watch rotates through is (⚙ and the feed's header line both show the counts).
+- `model` — the keep model that ranks the day (`discovery/model.py`): `enabled`, how much it needs before it is
+  fitted (`min_outcomes`, `min_keeps`), how fast old ratings fade (`half_life_days`), the share of the newest cards
+  it is tested on (`holdout`) and by how much it must beat the hand-weighted score there (`min_auc_gain`) — when it
+  does not, the day is ranked by the score exactly as before, and ⚙ → Stats says so.
+- `quality` — the day's bar: `floor` × your keep rate of the last two weeks is the least chance a card by an act
+  the station plays needs to join the day (0.6; 0 shows everything), `min_cards` the day it is topped up to from
+  just under the bar, `long_shots` the share of the day drawn from under it to keep the model honest.
+- `sources.radio.log_days` — how far back a build reads the hourly spin log of the SomaFM and DI.FM channels
+  (`sources.radio.somafm`, `sources.difm.channels`; add a channel there and the hourly job follows it too).
+- `sources.lastfm_similar.pool_days` / `pool_max` — how long a new-act candidate stays in the pool after a seed
+  last named it, and how many the pool holds.
 - `backfill` — the last few years in the day: `years` how far back the artist watch reaches (0 turns it off),
   `min` how many older cards join every day they exist, `target` how many playable current cards a day should hold
   before more older ones are used, `max` the most older cards one day may carry, `candidates` how many are carried
@@ -589,6 +602,7 @@ python -m discovery profile      # once, then every few days automatically
 python -m discovery build        # writes site/data/feed.json + site/feed.xml
 python -m discovery catalog      # writes site/data/catalog.json (the whole Last.fm play history, reviewed)
 python -m discovery concerts     # writes site/data/concerts.json (shows near Detroit by the artists played this year)
+python -m discovery spins        # logs what the followed SomaFM / DI.FM channels aired this hour (data/cache/spins.json; hourly in Actions)
 npm install && npm run serve     # builds dist/ from site/src and serves it at http://localhost:8000
 
 pip install ruff pytest && ruff check discovery tests && python -m pytest tests   # lint + offline tests

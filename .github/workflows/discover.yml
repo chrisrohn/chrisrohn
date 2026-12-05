@@ -91,6 +91,36 @@ jobs:
             core.info(`No feed published since ${since} (midnight ${day} New York) — building the day's feed.`);
             core.setOutput("build", "true");
 
+  # Every run, whatever `check` says: note what the followed SomaFM and DI.FM channels aired this hour
+  # (discovery/spins.py). Those APIs only reach back an hour or so and the build asks once a day; the plays it did
+  # hear are the cards kept most often (60–90% against 22% for the day, 2026-11-15 → 12-04). The log is one small
+  # file carried from run to run by actions/cache — never committed, so this job needs neither the data lock nor
+  # write access, and it cannot fail a build: the build reads whatever log the cache holds, or none.
+  spins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    concurrency:
+      group: spin-log          # a burst of late runs appends one after the other, never from the same copy of the log
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: discovery/requirements.lock
+      - run: pip install --require-hashes -r discovery/requirements.lock
+      - uses: actions/cache@v6
+        with:
+          path: data/cache/spins.json
+          key: spins-${{ github.run_id }}
+          restore-keys: spins-
+      - run: python -m discovery spins
+
   build:
     needs: check
     if: needs.check.outputs.build == 'true'
@@ -130,6 +160,13 @@ jobs:
             data/cache/feed_etags.json
           key: http-cache-${{ github.run_id }}
           restore-keys: http-cache-
+
+      # the radio channels' plays of the hours since the last build (the `spins` job above writes it; read-only here)
+      - uses: actions/cache/restore@v6
+        with:
+          path: data/cache/spins.json
+          key: spins-${{ github.run_id }}
+          restore-keys: spins-
 
       - name: Build feed
         env:

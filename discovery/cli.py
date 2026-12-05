@@ -8,6 +8,7 @@
   videos            the video side of every song the year playlists hold, for the Video tab → site/data/videos.json
   cleanup           the nightly clean-up of the year playlists (one copy of each take, playable, in its verified year)
                     → site/data/cleanup.json; writes only with YT_CLIENT_ID/YT_CLIENT_SECRET/YT_REFRESH_TOKEN set
+  spins             log what the followed SomaFM and DI.FM channels aired this hour → data/cache/spins.json (spins.py)
   seed-everynoise   scrape frozen Everynoise genre pages into data/seeds_everynoise.json
 """
 from __future__ import annotations
@@ -36,6 +37,7 @@ def _parser() -> argparse.ArgumentParser:
     clean.add_argument("--automatic", action="store_true", help="a scheduled run: it only plans until the clean-up has been run once by hand")
     clean.add_argument("--auth", action="store_true", help="one-time sign-in: print the refresh token for the YT_REFRESH_TOKEN secret")
     clean.add_argument("--store", action="store_true", help="with --auth, inside GitHub Actions: save the sign-in as the YTMUSIC_OAUTH_JSON secret (ADMIN_PAT) instead of printing it")
+    sub.add_parser("spins", help="log what the followed radio channels aired this hour (data/cache/spins.json)")
     sub.add_parser("seed-everynoise", help="scrape frozen Everynoise genre pages into data/seeds_everynoise.json")
     return p
 
@@ -126,6 +128,11 @@ def main(argv: list[str] | None = None) -> int:
             # join it); lookups only with what is left of the job, the Videos workflow does the bulk of them
             left = float((cfg.get("videos") or {}).get("job_budget_minutes", 41)) - (time.monotonic() - t0) / 60
             build_videos(cfg, deadline_minutes=max(0.0, left))
+        return 0
+    if cmd == "spins":
+        from .spins import collect
+
+        collect(cfg)
         return 0
     if cmd == "seed-everynoise":
         from .profile import scrape_everynoise

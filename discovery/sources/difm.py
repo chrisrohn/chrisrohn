@@ -8,9 +8,13 @@ run (it is cached) to turn keys into ids. A play carries `display_artist` / `dis
 single `track` ("Artist - Title") on the older one; both are read, ads and station idents (`type` other than
 "track") are skipped. Only plays by profile artists are kept, like SomaFM: a channel is mostly not for you, its plays
 by your artists are. Every play is a sighting dated by the airtime, editorial, source "radio:DI.FM <key>".
+The API only reaches back an hour or so; the spin log (spins.py) asks every hour and the build reads both.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
+from .. import spins
 from ..models import Item
 from ..util import Http, log, norm, parse_date, split_artists
 from . import report
@@ -71,28 +75,50 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
             report(name, False, error=f"no DI.FM channel with the key '{key}' (see the di.fm/<key> URL)")
             continue
         try:
-            data = http.get(HISTORY.format(id=cid), cache=False)
-            plays = data.get("track_history") or data.get("tracks") or [] if isinstance(data, dict) else data or []
-            entries = kept = 0
-            seen: set[tuple[str, str]] = set()
-            for p in plays:
-                if not isinstance(p, dict) or (p.get("type") and str(p["type"]).lower() != "track"):
-                    continue
-                artist, title = _credit(p)
-                if not artist or not title:
-                    continue
-                entries += 1
-                pair = (norm(artist), norm(title))
-                if pair in seen or not _match(profile, artist):
-                    continue
-                seen.add(pair)
-                aired = parse_date(p.get("started") or p.get("started_at"))
-                out.append(Item(artist=artist, title=title, kind="track", release=(p.get("album") or None), release_date=aired,
-                                date_kind="sighting", sources=[name], editorial=True, links={"di.fm": SITE.format(key=key)}))
-                kept += 1
-            report(name, True, entries=entries, kept=kept)
-            log.info("di.fm %s: %d plays, %d kept", key, entries, kept)
+            live, error = channel_plays(http, cid), None
         except Exception as exc:  # noqa: BLE001
             log.warning("di.fm %s: %s", key, exc)
-            report(name, False, error=exc)
+            live, error = [], exc
+        # what the channel just aired, plus every hour the spin log heard since (spins.py)
+        plays = spins.merged(name, live, spins.days(cfg))
+        if error is not None and not plays:
+            report(name, False, error=error)
+            continue
+        kept = 0
+        for p in plays:
+            if not _match(profile, p["artist"]):
+                continue
+            out.append(Item(artist=p["artist"], title=p["title"], kind="track", release=p["album"], release_date=parse_date(p["at"]),
+                            date_kind="sighting", sources=[name], editorial=True, links={"di.fm": SITE.format(key=key)}))
+            kept += 1
+        report(name, True, entries=len(plays), kept=kept)
+        log.info("di.fm %s: %d songs (%d plays just now), %d kept", key, len(plays), len(live), kept)
     return out
+
+
+def channel_plays(http: Http, cid: int) -> list[dict]:
+    """A channel's recent plays, newest first: {"artist", "title", "album", "at" (epoch seconds)}; ads and station
+    idents left out."""
+    data = http.get(HISTORY.format(id=cid), cache=False)
+    rows = data.get("track_history") or data.get("tracks") or [] if isinstance(data, dict) else data or []
+    out = []
+    for p in rows:
+        if not isinstance(p, dict) or (p.get("type") and str(p["type"]).lower() != "track"):
+            continue
+        artist, title = _credit(p)
+        if not artist or not title:
+            continue
+        at = p.get("started") or p.get("started_at")
+        if not isinstance(at, (int, float)):
+            at = _when(at)
+        out.append({"artist": artist, "title": title, "album": p.get("album") or None, "at": at})
+    return out
+
+
+def _when(value) -> int | None:
+    """An ISO airtime as epoch seconds (the current API gives the number itself)."""
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return int((dt if dt.tzinfo else dt.replace(tzinfo=UTC)).timestamp())

@@ -196,16 +196,18 @@ def played_artists(cfg: dict, profile: dict, lastfm: LastFm) -> dict[str, dict]:
         if via not in e["via"]:
             e["via"].append(via)
 
-    if lastfm.enabled:
-        arts = lastfm.top_artists(user, "12month", int(c["lastfm_limit"]))
+    arts = lastfm.top_artists(user, "12month", int(c["lastfm_limit"])) if lastfm.enabled else []
+    if arts:
         for a in arts:
             add(a.get("name") or "", plays=a.get("playcount") or 0, via="lastfm:12month")
         log.info("concerts: %d artists played on Last.fm in the last 12 months", len(arts))
     else:
+        # no key, or Last.fm refusing it (every call from 2026-12-01): the chart the profile last saw stands in
         for e in (profile.get("artists") or {}).values():
             if "lastfm:12month" in (e.get("via") or []):
                 add(e.get("name") or "", via="lastfm:12month")
-        log.warning("concerts: LASTFM_API_KEY not set; using the profile's 12-month artists (%d, no play counts)", len(out))
+        log.warning("concerts: no 12-month chart from Last.fm (%s); using the profile's 12-month artists (%d, no play counts)",
+                    lastfm.status().get("error") or "an empty answer", len(out))
     years = {str(date.today().year - i) for i in range(max(0, int(c["playlist_years"])))}
     filed: dict[str, int] = {}
     for e in (profile.get("youtube") or {}).get("entries") or []:

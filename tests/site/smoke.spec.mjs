@@ -506,7 +506,7 @@ async function catalogFixture() {
     const year = n % 5 === 0 ? null : 1995 + (n % 20);
     if (year) years[year] = { playlist: 30 + n, candidates: (years[year]?.candidates || 0) + 1 };
     // every year fact is the fixture's own: a reissue in the committed feed ("originally 2004") must not leak into it
-    return { ...i, id: "cat" + i.id, year, year_source: year ? "musicbrainz-search" : "unknown", year_confidence: year ? "high" : "low", original_year: null, year_evidence: [], release_date: null, first_seen: feed.generated_at.slice(0, 10),
+    return { ...i, id: "cat" + i.id, year, year_source: year ? "musicbrainz-search" : "unknown", year_confidence: year ? "high" : "low", original_year: null, backfill: false, year_evidence: [], release_date: null, first_seen: feed.generated_at.slice(0, 10),
       sources: n % 3 ? ["lastfm:top tracks"] : ["lastfm:loved", "lastfm:artist top"], plays: 200 - n, loved: n % 3 === 0, score: 8 - n / 10, reasons: [`${200 - n} plays`] };
   });
   return { generated_at: feed.generated_at, candidates: 500, count: items.length, undated: items.filter(i => !i.year).length, sources: ["lastfm:artist top", "lastfm:loved", "lastfm:top tracks"], years, items };
@@ -554,7 +554,7 @@ test("the Catalog tab: earlier years with a year select, or a note until the fir
 test("find year: an undated catalog card asks MusicBrainz and fills its year select", async ({ browser }) => {
   const feed = await fetch("http://127.0.0.1:8765/data/feed.json").then(r => r.json());
   const base = feed.items.find(i => i.youtube && i.youtube.videoId);
-  const item = { ...base, id: "cat-undated", artist: "Chromeo", title: "Night By Night", display_title: "Night By Night", display: "Chromeo - Night By Night", year: null, year_source: "unknown", year_confidence: "low", year_evidence: [], release_date: null, sources: ["lastfm:top tracks"], plays: 120, loved: false, score: 5, reasons: ["120 plays"] };
+  const item = { ...base, id: "cat-undated", artist: "Chromeo", title: "Night By Night", display_title: "Night By Night", display: "Chromeo - Night By Night", year: null, year_source: "unknown", year_confidence: "low", backfill: false, year_evidence: [], release_date: null, sources: ["lastfm:top tracks"], plays: 120, loved: false, score: 5, reasons: ["120 plays"] };
   const cat = { generated_at: feed.generated_at, candidates: 1, count: 1, undated: 1, pending: 3, sources: ["lastfm:top tracks"], years: { 2010: { playlist: 5, candidates: 0 } }, items: [item] };
   const ctx = await browser.newContext({ serviceWorkers: "block" });
   await ctx.addInitScript(([hash]) => { localStorage.setItem("id:auth", JSON.stringify({ email: "curator@example.com", name: "Curator", hash })); }, [feed.google.curator_hashes[0]]);
@@ -1895,4 +1895,61 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   expect(marks).toEqual(expect.arrayContaining(["songT|yearok", "songR|keep"]));
   expect(errors).toEqual([]);
   await ctx.close();
+});
+
+test("a day ranked by the keep model: the chance on the card, the day's yield, the Last.fm notice and the Stats report", async ({ page }) => {
+  await page.route("**/data/feed.json", async r => {
+    const j = await (await r.fetch()).json();
+    j.items = j.items.filter(i => i.youtube && i.youtube.videoId).slice(0, 12).map((it, n) => ({ ...it, newcomer: false, carried: null, p: n === 3 ? 0.04 : 0.62 - n * 0.03, score: n === 3 ? 0.4 : 6.2 - n * 0.3, ...(n === 3 ? { long_shot: true, reasons: ["a long shot: shown to keep the ranking honest"] } : {}) }));
+    j.count = j.items.length;
+    j.model = { outcomes: 17158, kept: 4100, since: "2026-09-20", holdout: 3432, holdout_from: "2026-11-18", auc: 0.727, auc_score: 0.654, top_half_keeps: 0.74, top_half_keeps_score: 0.67, base: 0.221, features: 53,
+      calibration: [{ n: 686, said: 0.07, kept: 0.06 }, { n: 686, said: 0.15, kept: 0.14 }, { n: 686, said: 0.24, kept: 0.2 }, { n: 687, said: 0.36, kept: 0.3 }, { n: 687, said: 0.6, kept: 0.53 }],
+      strongest: [["a_lastup", 0.81], ["s:radio:DI.FM electropop", 0.77], ["y_cur", -0.42], ["k:direct", 0.3], ["f:live", -0.6]] };
+    j.quality = { enabled: true, bar: 0.133, keep_rate: 0.221, over_bar: 11, thin_day: 0, long_shots: 1, held: 96, expected_keeps: 5.4 };
+    j.profile = { ...j.profile, lastfm: { ok: false, calls: 5, failed: 5, error: "HTTP 403: Invalid API key (Last.fm error 10)", since: "2026-12-02", snapshot: "2026-11-28T03:00:00+00:00" } };
+    await r.fulfill({ json: j });
+  });
+  const errors = await open(page);
+  await expect(page.locator("#meta")).toContainText("≈ 5 keeps expected");
+  await expect(page.locator("#meta")).toContainText("96 under a 13% chance wait");
+  // the cards say a chance, in the build's order; the long shot is last and says what it is
+  const scores = await page.locator("#list .card .score").allTextContents();
+  expect(scores[0]).toBe("62%");
+  expect(scores.every(s => /^\d+%$/.test(s))).toBe(true);
+  const shot = page.locator("#list .card.long-shot");
+  await expect(shot).toHaveCount(1);
+  await expect(shot.locator(".score")).toHaveText("4%");
+  await expect(shot.locator(".score")).toHaveAttribute("title", /long shot/);
+  await expect(shot.locator(".reasons")).toContainText("a long shot");
+  // Last.fm refusing the key is said in words (to curators: the element is theirs), with what to do about it
+  const notice = page.locator("#notice");
+  await expect(notice).toHaveJSProperty("hidden", false);
+  await expect(notice).toContainText("refused the station's API key since 2026-12-02");
+  await expect(notice).toContainText("2026-11-28");
+  await expect(notice.locator("a")).toHaveAttribute("href", "https://www.last.fm/api/accounts");
+  // ⚙ → Stats: the test the model passed, whether its chances came true, and what moves a card
+  await page.click("#settings-btn");
+  await page.click("#s-stats");
+  const stats = page.locator("#stats-body");
+  await expect(stats).toContainText("73% of the time; the hand-weighted score managed 65%");
+  await expect(stats).toContainText("Today's bar is a 13% chance");
+  await expect(stats).toContainText("most likely fifth");
+  await expect(stats).toContainText("said 60% · kept 53%");
+  await expect(stats).toContainText("the act's last card was kept");
+  await expect(stats).toContainText("released this year");
+  expect(errors).toEqual([]);
+});
+
+test("a day no model ranked reads as before: scores, no notice, and Stats says the model is standing down", async ({ page }) => {
+  await page.route("**/data/feed.json", async r => { const j = await (await r.fetch()).json(); delete j.model; delete j.quality; for (const it of j.items) { delete it.p; delete it.long_shot; } if (j.profile) delete j.profile.lastfm; await r.fulfill({ json: j }); });
+  const errors = await open(page);
+  await expect(page.locator("#list .card").first()).toBeVisible();
+  const scores = await page.locator("#list .card .score").allTextContents();
+  expect(scores.some(s => s.includes("%"))).toBe(false);
+  await expect(page.locator("#meta")).not.toContainText("keeps expected");
+  await expect(page.locator("#notice")).toHaveJSProperty("hidden", true);
+  await page.click("#settings-btn");
+  await page.click("#s-stats");
+  await expect(page.locator("#stats-body")).toContainText("Not ranking today");
+  expect(errors).toEqual([]);
 });

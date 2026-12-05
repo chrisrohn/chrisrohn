@@ -15,6 +15,16 @@ from discovery.models import Item  # noqa: E402
 from discovery.score import dedupe, score_items  # noqa: E402
 
 
+class LastFmUp:
+    """What the pipeline reads off a Last.fm client that is answering (the status fields of discovery.profile.LastFm)."""
+    enabled = available = True
+    down = False
+    failed = calls = 0
+
+    def status(self):
+        return {"ok": True, "calls": self.calls, "failed": self.failed, "error": None}
+
+
 @pytest.fixture(autouse=True)
 def sandbox(tmp_path, monkeypatch):
     """Redirect all on-disk state into a temp dir."""
@@ -253,7 +263,8 @@ def test_build_feed_hides_saved_and_skipped(monkeypatch, sandbox):
     assert all(i["backfill"] is False for i in payload["items"] if i["title"] != "Earlier Single")
     assert payload["years"][0] >= 2027 and payload["years"][-1] == 1979   # the pinned 2027 playlist is offered before New Year
     assert payload["google"]["client_id"] == "abc.apps.googleusercontent.com"
-    assert payload["google"]["curator_hashes"] == [build._email_hash("ChrisRohn@gmail.com")] and "curators" not in payload["google"]
+    # the hash of each configured curator, whatever case the address is typed in (read from the config: no address is spelled out here)
+    assert payload["google"]["curator_hashes"] == [build._email_hash(c.upper()) for c in cfg["google"]["curators"]] and "curators" not in payload["google"]
     assert payload["google"]["guests"] is False and "{year}" in payload["google"]["guest_playlist_title_pattern"]
     pls = payload["youtube"]["playlists"]
     assert pls["2026"] == "PLTW5JZnPjE_q3bQltmawTeCJNF2VfH_dN" and pls["2027"] == "PLVQbLFClHevw" and len(pls) == 49   # config ids win over the profile's title matches
@@ -961,7 +972,7 @@ def test_catalog_reviews_the_whole_play_history(monkeypatch, sandbox):
            (1_500_000_000, "Parcels", "Overnight"), (1_400_000_000, "Jungle", "Back On 74")]
     LATE = [(1_699_000_000, "Roosevelt", "Moving On")]
 
-    class FakeLastFm:
+    class FakeLastFm(LastFmUp):
         def __init__(self, http, key): self.key = key
         enabled = True
         page_size = 2
@@ -1072,7 +1083,7 @@ def test_scrobble_walk_fills_a_queued_gap_and_counts_only_the_whole_log():
 
     calls = []
 
-    class FakeLastFm:
+    class FakeLastFm(LastFmUp):
         enabled = True
 
         def recent_tracks(self, user, *, from_uts=None, to_uts=None):
@@ -2440,7 +2451,7 @@ def test_lastfm_similar_finds_new_acts_that_sound_like_the_station(monkeypatch, 
                            {"name": "Golden", "match": "0.7", "artist": {"name": "Parcels"}}],                 # a similar act: new to the station
     }
 
-    class FakeLastFm:
+    class FakeLastFm(LastFmUp):
         def __init__(self, http, key): pass
         enabled = True
         def call(self, method, **p):

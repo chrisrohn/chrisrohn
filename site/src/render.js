@@ -10,7 +10,7 @@ import { titleFor } from "./youtube.js";
 import { visibleItems, searchFor, credit, parseQuery, termText, dropTerm, fillSources, buildTime, waitingForToday, sourceLabel } from "./feed.js";
 import { rate, undo, restoreAll } from "./rating.js";
 import { play, toggle, refreshNow } from "./player.js";
-import { personal, scoreOf } from "./rank.js";
+import { personal, scoreOf, modelScored } from "./rank.js";
 import { addYearFinder, discogsSearch } from "./yearfind.js";
 import { renderDupes, openCleanup } from "./dupes.js";
 import { renderNightly } from "./nightly.js";
@@ -297,8 +297,15 @@ function applyLearned(el, it) {
   const why = (it.reasons || []).filter(r => !isMatchReason(r)); why.push(...p.why);
   $(".reasons", el).textContent = why.join(" · ");
   const sc = $(".score", el);
-  sc.textContent = it.score ? scoreOf(it).toFixed(1) : "";
-  sc.title = p.adj ? `build score ${it.score.toFixed(1)} ${p.adj > 0 ? "+" : "−"} ${Math.abs(p.adj).toFixed(1)} learned from your keeps and skips` : "relevance score";
+  if (it.p != null && !it._pick && !it._video) {   // the keep model's own words: a chance, not a score
+    const pct = Math.max(1, Math.round(100 * /** @type {number} */ (it.p)));
+    sc.textContent = `${pct}%`;
+    sc.title = `about ${pct} in 100 cards like this one get kept (the build's keep model, fitted on every card you have rated)${it.long_shot ? " · a long shot: under today's bar, shown to keep the model honest" : ""}${modelScored(it) ? "" : " · an act new to the station: placed by the newcomer lane, not by this chance"}${Math.abs(p.adj) >= 0.5 ? ` · your latest thumbs move it ${p.adj > 0 ? "up" : "down"} the list` : ""}`;
+  } else {
+    sc.textContent = it.score ? scoreOf(it).toFixed(1) : "";
+    sc.title = p.adj ? `build score ${it.score.toFixed(1)} ${p.adj > 0 ? "+" : "−"} ${Math.abs(p.adj).toFixed(1)} learned from your keeps and skips` : "relevance score";
+  }
+  el.classList.toggle("long-shot", !!it.long_shot);
   el.dataset.rv = String(state.ratedVersion);
 }
 /** Artwork URLs come from many CDNs and some die: show the plain tile rather than a broken-image glyph. @param {HTMLImageElement} img */

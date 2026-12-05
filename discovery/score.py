@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from datetime import date
 
+from . import newcomers
 from .learn import adjustment, exploration
 from .models import Item
 from .util import log, norm, split_artists
@@ -55,6 +56,7 @@ def score_items(items: list[Item], profile: dict, cfg: dict) -> list[Item]:
     tags_w: dict[str, float] = profile["tags"]
     learned = profile.get("learned")
     history = profile.get("history")     # a StationHistory (build.py loads it); absent or empty: no opinion
+    model = profile.get("model")         # a KeepModel (model.py) when one earned its place today; else the score below ranks
     today = date.today()
 
     for it in items:
@@ -140,6 +142,16 @@ def score_items(items: list[Item], profile: dict, cfg: dict) -> list[Item]:
                 reasons.append("new act")
         it.score = round(s, 3)
         it.reasons = reasons
+        # The fitted model's word on the card: how likely it is to be kept, from every card you have rated (model.py).
+        # For an act the station plays that probability is the rank — ten times it, so the scale reads like the old
+        # one and the floor, the repeat penalty and the site's sort keep working. A newcomer keeps the score above:
+        # the newcomers are ranked among themselves for their own share of the day, the model has seen few of them,
+        # and what vouches for one (its fit) is in that score.
+        it.keep_p = None
+        if model:
+            it.keep_p = model.p(it, today)
+            if not newcomers.is_newcomer(it, history):
+                it.score = round(10.0 * it.keep_p, 3)
     items.sort(key=lambda i: (-i.score, i.artist_norm))
     log.info("scored %d items; top: %s", len(items), [(i.artist, i.title, i.score) for i in items[:3]])
     return items

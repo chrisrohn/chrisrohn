@@ -533,7 +533,7 @@ def test_difm_track_history(sandbox):
     assert [(i.artist, i.title, i.sources[0]) for i in out] == [("Jungle", "Keep Moving", "radio:DI.FM indiedance"), ("Roosevelt", "Lovers", "radio:DI.FM indiedance")]
     k = out[0]
     assert k.editorial and k.date_kind == "sighting" and k.release_date == TODAY - timedelta(days=1) and k.links == {"di.fm": "https://www.di.fm/indiedance"}
-    assert HEALTH["radio:DI.FM indiedance"] == {"ok": True, "entries": 4, "kept": 2, "error": None}
+    assert HEALTH["radio:DI.FM indiedance"] == {"ok": True, "entries": 3, "kept": 2, "error": None}   # songs, not plays: the repeat is one
     assert HEALTH["radio:DI.FM nudisco"]["ok"] is False and "down" in HEALTH["radio:DI.FM nudisco"]["error"]
     assert HEALTH["radio:DI.FM nosuch"]["ok"] is False and "nosuch" in HEALTH["radio:DI.FM nosuch"]["error"]
 

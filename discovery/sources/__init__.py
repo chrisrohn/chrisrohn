@@ -38,7 +38,7 @@ SOURCE_MODULES = {
     "ytmusic_artists": "ytmusic_artists",
     "musicbrainz_artists": "musicbrainz_artists",
 }
-PER_FEED_HEALTH = {"rss", "youtube_channels", "radio", "nts", "reddit", "apple_music", "difm", "mixcloud"}   # these report per feed / show / sub
+PER_FEED_HEALTH = {"rss", "youtube_channels", "radio", "nts", "reddit", "apple_music", "difm", "mixcloud", "lastfm_similar"}   # these report for themselves (per feed / show / sub, or with their own error)
 
 
 def run_sources(cfg: dict, profile: dict, http, deadline: Deadline | None = None) -> list[Item]:
