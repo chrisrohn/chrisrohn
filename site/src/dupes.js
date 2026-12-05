@@ -90,7 +90,7 @@ export function capMarks(list) {
 /** A curator's own decision the nightly clean-up honours: "unavkeep:<playlist>:<video>", "<song>|keep", "<song>|yearok". @param {string} m */
 export const isHold = m => m.startsWith("unavkeep:") || /\|(?:keep|yearok)$/.test(m);
 /** @param {string} m */
-function unmark(m) { state.settings.dupesDone = marks().filter(x => x !== m); persist(); schedulePush(); }
+export function unmark(m) { state.settings.dupesDone = marks().filter(x => x !== m); persist(); schedulePush(); }
 /** @param {{ playlistId: string, videoId: string }} u */
 export const unavKey = u => `unav:${u.playlistId}:${u.videoId}`;
 /** @param {{ playlistId: string, videoId: string }} u */
