@@ -44,6 +44,8 @@
 <link rel="alternate" type="application/rss+xml" title="Chris Rohn's New Music" href="/feed.xml">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
 <link rel="preconnect" href="https://www.youtube.com">
+<link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/mono-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script src="/theme.js"></script>   <!-- before first paint: applies a saved light/dark choice so nothing flashes -->
 <script type="application/ld+json">
@@ -77,7 +79,7 @@
     <span id="who" class="who" hidden></span>
     <span class="mode curator" title="Curator mode: thumbs file straight into your YouTube playlists">curator</span>
     <button id="install-btn" class="btn ghost" type="button" hidden title="Install this site as an app">Install</button>
-    <button type="button" id="signin" class="btn primary" disabled title="loading the feed…">Sign in with Google</button>
+    <button type="button" id="signin" class="btn primary" disabled title="loading the feed…">Sign in<span class="signin-long"> with Google</span></button>
   </div>
   <div class="tools">
     <button id="theme-btn" class="btn ghost icon" type="button" data-theme-toggle data-glyph="&#x25D0;&#xFE0E;" title="Theme" aria-label="Theme"></button>
@@ -123,14 +125,14 @@
   <label class="chk feed-only" id="l-recent" title="Hide tracks older than the current timeframe (radio and recommendation sources surface catalog too). Tracks the build deliberately filled in from earlier years stay."><input type="checkbox" id="only-recent"> new releases only</label>
   <label class="chk" title="Only the top of the list by score (⚙ sets how many). A search or another sort shows everything."><input type="checkbox" id="shortlist" checked> shortlist</label>
   <button class="btn ghost mobile-only" id="layout-toggle" type="button">list view</button>
-  <span class="hint">keys: <kbd>j</kbd>/<kbd>k</kbd> next/prev · <kbd>space</kbd> play · <kbd>←</kbd>/<kbd>→</kbd> seek · <span class="curator"><kbd>u</kbd> up · <kbd>d</kbd> down · <kbd>x</kbd> wrong video · <kbd>z</kbd> undo · swipe → / ← · </span><kbd>a</kbd> audition · <kbd>o</kbd> open · <kbd>t</kbd> theme</span>
+  <button type="button" class="btn ghost small hint" id="keys-btn" aria-haspopup="dialog" aria-keyshortcuts="Shift+?" title="every keyboard shortcut (?)">Shortcuts <kbd>?</kbd></button>
 </section>
 <section id="chips" class="chips" aria-label="active search terms" hidden></section>
 
 <div id="stale" class="stale" role="status" hidden></div>
 <div id="notice" class="stale curator" role="status" hidden></div>
 
-<main id="main">
+<main id="main" tabindex="-1">
   <section id="intro" class="intro" aria-label="about this site" hidden>
     <button class="np-close" id="intro-x" type="button" title="dismiss" aria-label="dismiss"><span aria-hidden="true">&times;</span></button>
     <h2>A daily new-music feed</h2>
@@ -361,6 +363,43 @@
   </form>
 </dialog>
 
+<dialog id="keys" aria-labelledby="keys-title">
+  <form method="dialog" class="settings-form">
+    <h2 id="keys-title">Keyboard shortcuts</h2>
+    <div class="keys-grid">
+      <section aria-labelledby="keys-h-go"><h3 id="keys-h-go">Get around</h3>
+        <div id="keys-tabs" class="keys-list"></div>
+        <div class="keys-list">
+          <div class="key-row"><span class="kk"><kbd>/</kbd></span><span>search</span></div>
+          <div class="key-row"><span class="kk"><kbd>j</kbd> <kbd>↓</kbd></span><span>next card</span></div>
+          <div class="key-row"><span class="kk"><kbd>k</kbd> <kbd>↑</kbd></span><span>previous card</span></div>
+          <div class="key-row"><span class="kk"><kbd>?</kbd></span><span>this sheet</span></div>
+        </div>
+      </section>
+      <section aria-labelledby="keys-h-play"><h3 id="keys-h-play">Listen</h3>
+        <div class="keys-list">
+          <div class="key-row"><span class="kk"><kbd>space</kbd></span><span>play / pause</span></div>
+          <div class="key-row"><span class="kk"><kbd>←</kbd> <kbd>→</kbd></span><span>seek 10 seconds</span></div>
+          <div class="key-row"><span class="kk"><kbd>a</kbd></span><span>audition mode</span></div>
+          <div class="key-row"><span class="kk"><kbd>o</kbd></span><span>open in YouTube Music</span></div>
+          <div class="key-row"><span class="kk"><kbd>esc</kbd></span><span>close the player</span></div>
+          <div class="key-row"><span class="kk"><kbd>t</kbd></span><span>light / dark</span></div>
+        </div>
+      </section>
+      <section class="curator" aria-labelledby="keys-h-rate"><h3 id="keys-h-rate">Decide</h3>
+        <div class="keys-list">
+          <div class="key-row"><span class="kk"><kbd>u</kbd></span><span>▲︎ keep (on the Video tab: add)</span></div>
+          <div class="key-row"><span class="kk"><kbd>d</kbd></span><span>▼︎ skip (pass)</span></div>
+          <div class="key-row"><span class="kk"><kbd>x</kbd></span><span>≠ wrong video</span></div>
+          <div class="key-row"><span class="kk"><kbd>z</kbd></span><span>undo the last verdict</span></div>
+          <div class="key-row"><span class="kk"><kbd>swipe</kbd></span><span>→ keep · ← skip (touch)</span></div>
+        </div>
+      </section>
+    </div>
+    <div class="row"><span class="grow"></span><button class="btn primary" type="submit" value="ok">Done</button></div>
+  </form>
+</dialog>
+
 <dialog id="settings">
   <form method="dialog" class="settings-form">
     <h2>Settings</h2>
@@ -434,6 +473,8 @@
     </div>
   </article>
 </template>
+
+<button type="button" id="to-top" class="to-top" hidden title="back to the top" aria-label="back to the top"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 14h6v6h6v-6h6z"/></svg></button>
 
 <footer aria-label="title block">
   <div class="tb-cell"><span class="tb-k">Project</span><span class="tb-v">A daily discovery feed for the <b>Indie Discotheque</b> playlists on YouTube Music, built from Last.fm (<a id="lfm" href="https://www.last.fm/user/tt_discotheque" target="_blank" rel="noopener">tt_discotheque</a>), ListenBrainz, MusicBrainz, Discogs, Bandcamp, Deezer and music blogs. This application uses Discogs’ API but is not affiliated with, sponsored or endorsed by Discogs. ‘Discogs’ is a trademark of Zink Media, LLC.</span></div>

@@ -41,16 +41,53 @@ export async function shareTrack(it) {
 /** Copy a link or a line of text, with a toast either way. @param {string} text */
 export async function copyText(text) { try { await navigator.clipboard.writeText(text); toast("Link copied"); } catch { toast("Could not copy — the link is " + text, true); } }
 
+/* The toast: one line about what just happened. Its colour and glyph say which verdict it reports (▲︎ kept, ▼︎ skipped,
+ * ≠ wrong video, ! an error), the fuse along its foot shows how long Undo stays on offer, hovering or focusing it
+ * holds the fuse, and ✕ or Esc dismisses it at once. */
 /** @type {any} */
 let toastTimer;
+let toastLeft = 0, toastStarted = 0;
+const GLYPH = /^([▲▼≠⚠])[\uFE0E\uFE0F]?/;
+/** @param {HTMLElement} t */
+function hideToast(t) {
+  clearTimeout(toastTimer); if (t.style.display === "none") return;
+  t.classList.add("out");
+  const gone = () => { if (t.classList.contains("out")) { t.style.display = "none"; t.classList.remove("out"); } };
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) gone(); else setTimeout(gone, 200);
+}
+/** @param {HTMLElement} t @param {number} ms */
+function armToast(t, ms) { clearTimeout(toastTimer); toastLeft = ms; toastStarted = Date.now(); toastTimer = setTimeout(() => hideToast(t), ms); }
 /** @param {string} msg @param {boolean} [err] @param {{label: string, fn: () => void}} [action] */
 export function toast(msg, err = false, action) {
-  let t = $(".toast"); if (!t) { t = document.createElement("div"); t.className = "toast"; t.setAttribute("role", "status"); t.setAttribute("aria-live", "polite"); document.body.appendChild(t); }
-  t.textContent = msg; t.classList.toggle("err", err); t.style.display = "";
-  if (action) { const b = document.createElement("button"); b.className = "btn ghost"; b.textContent = action.label; b.addEventListener("click", () => { t.style.display = "none"; action.fn(); }); t.appendChild(b); }
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.display = "none"; }, err ? 7000 : (action ? 8000 : 2600));
+  let t = $(".toast");
+  if (!t) {
+    t = document.createElement("div"); t.className = "toast"; t.setAttribute("aria-live", "polite"); t.setAttribute("aria-atomic", "true"); document.body.appendChild(t);
+    // a reader holds it: the fuse and the timer stop while the pointer or the focus is on it
+    const hold = () => { clearTimeout(toastTimer); toastLeft = Math.max(0, toastLeft - (Date.now() - toastStarted)); };
+    const resume = () => { if (t.style.display !== "none" && !t.matches(":hover, :focus-within")) armToast(t, Math.max(1200, toastLeft)); };
+    t.addEventListener("pointerenter", hold); t.addEventListener("pointerleave", resume);
+    t.addEventListener("focusin", hold); t.addEventListener("focusout", () => setTimeout(resume, 0));
+    t.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => { if (e.key === "Escape") { e.stopPropagation(); hideToast(t); } });
+  }
+  const g = GLYPH.exec(msg);
+  const kind = err ? "err" : g ? { "▲": "up", "▼": "down", "≠": "wrong", "⚠": "err" }[g[1]] : "info";
+  const ms = err ? 7000 : (action ? 8000 : 2600);
+  t.className = "toast " + kind; t.style.display = ""; t.setAttribute("role", err ? "alert" : "status");
+  t.style.setProperty("--fuse", ms + "ms");
+  const ic = document.createElement("span"); ic.className = "toast-ic"; ic.setAttribute("aria-hidden", "true");
+  ic.textContent = g ? g[0] : err ? "!" : "✓";
+  const text = document.createElement("span"); text.className = "toast-msg"; text.textContent = g ? msg.slice(g[0].length) : " " + msg;
+  const parts = [ic, text];
+  if (action) { const b = document.createElement("button"); b.type = "button"; b.className = "btn ghost"; b.textContent = action.label; b.addEventListener("click", () => { hideToast(t); action.fn(); }); parts.push(b); }
+  const x = document.createElement("button"); x.type = "button"; x.className = "toast-x"; x.setAttribute("aria-label", "dismiss"); x.title = "dismiss (esc)"; x.innerHTML = '<span aria-hidden="true">×</span>'; x.addEventListener("click", () => hideToast(t));
+  const fuse = document.createElement("i"); fuse.className = "toast-fuse"; fuse.setAttribute("aria-hidden", "true");
+  t.replaceChildren(...parts, x, fuse);
+  armToast(t, ms);
 }
-/** True while a toast with an action (Undo, Sign in) is on screen: a background notice must not replace it. */
-export function toastBusy() { const t = $(".toast"); return !!(t && t.style.display !== "none" && t.querySelector("button")); }
+/** True while any toast is still being read: a background notice waits its turn rather than replacing what the
+ * person just did (a toast held under the pointer stays busy until it is let go). */
+export function toastBusy() { const t = $(".toast"); return !!(t && t.style.display !== "none" && !t.classList.contains("out")); }
+/** Dismiss the toast now (Esc with nothing else to close). Returns whether there was one. */
+export function dismissToast() { const t = $(".toast"); if (!t || t.style.display === "none" || t.classList.contains("out")) return false; hideToast(t); return true; }
 /** The screen reader's line: what changed on the page, said once, politely. @param {string} msg */
 export function announce(msg) { const l = $("#live"); if (!l || l.textContent === msg) return; l.textContent = msg; }

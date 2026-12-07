@@ -1,5 +1,5 @@
 // @ts-check
-/* Keyboard: j/k move, space plays, u/d rate, x flags the wrong video, z undoes the last verdict, ←/→ seek, o opens,
+/* Keyboard: 1–9 open the tabs, ? lists every key, j/k move, space plays, u/d rate, x flags the wrong video, z undoes the last verdict, ←/→ seek, o opens,
  * a audition, s shuffle (parked, no-op while SHUFFLE_ENABLED is false), t theme, / search, Esc closes the player (and keeps your place in the list). */
 import { state, byId } from "./state.js";
 import { $, toast } from "./dom.js";
@@ -7,6 +7,7 @@ import { rate, undoLast } from "./rating.js";
 import { deckOn, deckItem, focusCard } from "./render.js";
 import { play, step, toggle, stopPlayer, seek, playerActive, toggleShuffle } from "./player.js";
 import { cycleTheme } from "./theme.js";
+import { openTabNumber, openShortcuts } from "./nav.js";
 
 /** The year chosen on the card for `id`, if any. @param {string | null} [id] */
 export function currentYear(id = state.currentId) { const el = id && $(`.card[data-id="${CSS.escape(id)}"] .year, .dcard[data-id="${CSS.escape(id)}"] .year`); return el && el.value ? +el.value : undefined; }
@@ -34,6 +35,8 @@ export function wireKeys() {
       case "s": toggleShuffle(); break;
       case "t": cycleTheme(); break;
       case "/": e.preventDefault(); $("#q").focus(); break;
+      case "?": e.preventDefault(); openShortcuts(); break;
+      case "1": case "2": case "3": case "4": case "5": case "6": case "7": case "8": case "9": if (openTabNumber(+e.key)) e.preventDefault(); break;
       case "Escape": if (playerActive()) stopPlayer(); break;
     }
   });

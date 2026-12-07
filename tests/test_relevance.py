@@ -6,7 +6,7 @@ from __future__ import annotations
 import random
 import sys
 import time
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -421,6 +421,8 @@ def test_the_radio_sources_read_the_log_beside_what_just_aired(sandbox):
     from discovery.sources import HEALTH, difm, radio
 
     now = int(time.time())
+    aired = now - now % 3600 - 3600   # DI.FM's ISO airtime: within the log's days whenever the test runs (a fixed date aged out of it)
+    aired_iso = datetime.fromtimestamp(aired, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     cfg = _cfg()
     cfg["sources"]["radio"].update({"kexp": False, "somafm": ["poptron"]})
     cfg["sources"]["difm"]["channels"] = ["electropop", "nudisco"]
@@ -441,7 +443,7 @@ def test_the_radio_sources_read_the_log_beside_what_just_aired(sandbox):
             if url == difm.HISTORY.format(id=7):
                 return [{"type": "track", "display_artist": "Jungle", "display_title": "Fire", "started": now - 300}, {"type": "ad", "track": "Advert"}]
             if url == difm.HISTORY.format(id=8):
-                return [{"type": "track", "track": "Nobody - Nothing", "started": "2026-12-04T10:00:00Z"}]
+                return [{"type": "track", "track": "Nobody - Nothing", "started": aired_iso}]
             raise AssertionError(url)
 
     # the hourly job: what the channels aired goes into the log, whoever played it
@@ -449,7 +451,7 @@ def test_the_radio_sources_read_the_log_beside_what_just_aired(sandbox):
     assert heard == {"radio:SomaFM poptron": 2, "radio:DI.FM electropop": 1, "radio:DI.FM nudisco": 1}
     assert spins.collect(cfg, Http()) == {"radio:SomaFM poptron": 0, "radio:DI.FM electropop": 0, "radio:DI.FM nudisco": 0}   # the same hour again adds nothing
     stations = spins.read()
-    assert stations["radio:SomaFM poptron"]["nobody|unknown song"][0] == "Nobody" and stations["radio:DI.FM nudisco"]["nobody|nothing"][3] == 1796378400
+    assert stations["radio:SomaFM poptron"]["nobody|unknown song"][0] == "Nobody" and stations["radio:DI.FM nudisco"]["nobody|nothing"][3] == aired
     # an earlier hour the build never saw
     spins.add(stations, "radio:SomaFM poptron", [{"artist": "Jungle", "title": "Back On 74", "at": now - 9 * 3600}])
     spins.add(stations, "radio:DI.FM electropop", [{"artist": "Roosevelt", "title": "Lovers", "at": now - 30 * 3600}, {"artist": "Jungle", "title": "Too Old", "at": now - 5 * 86400}])

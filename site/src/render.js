@@ -18,6 +18,8 @@ import { syncUrl } from "./url.js";
 import { openArtist } from "./artist.js";
 import { renderConcerts, concertsCount } from "./concerts.js";
 import { renderVideos, videosCount, ensureVideoRendered, VIDEOS_TITLE } from "./videos.js";
+import { numberTabs } from "./nav.js";
+import { arrive, bump } from "./motion.js";
 
 /** @typedef {import("./types").FeedItem} FeedItem */
 
@@ -62,7 +64,12 @@ export function render() {
   const counts = { feed: full("feed"), picks: visibleItems("picks").length, skipped: isCurator() ? visibleItems("skipped").length : 0, catalog: state.catalog ? full("catalog") : 0,
     cleanup: openCleanup(), concerts: concertsCount(), videos: videosCount() };
   state.shortlistHidden = hidden;
-  for (const [k, n] of Object.entries(counts)) { const el = $("#count-" + k); if (el) el.textContent = (k === "catalog" && !state.catalog) || n == null ? "…" : String(n); }
+  for (const [k, n] of Object.entries(counts)) {
+    const el = $("#count-" + k); if (!el) continue;
+    const text = (k === "catalog" && !state.catalog) || n == null ? "…" : String(n);
+    if (el.textContent !== text) { const was = el.textContent; el.textContent = text; if (was && was !== "…" && text !== "…" && was !== "0") bump(el); }
+    el.classList.toggle("zero", text === "0");
+  }
   $(".tab[data-view=feed]").title = `${items().filter(i => !decisionFor(i.id)).length} unrated in the whole feed · ${items().length} total`;
   $$(".tab").forEach(t => { const on = t.dataset.view === state.view; t.classList.toggle("active", on); t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; });
   $("#filters").classList.toggle("picks", state.view === "picks" || state.view === "skipped");
@@ -72,6 +79,7 @@ export function render() {
   $("#filters").classList.toggle("videos", videos);
   renderChips();
   renderIntro();
+  numberTabs();
   syncUrl();
   const name = { feed: "candidates", catalog: "catalog tracks", picks: "picks", skipped: "skipped tracks", cleanup: "cleanup items", concerts: "shows", videos: "videos" }[state.view] || "items";
   announce(cleanup ? `Cleanup: ${counts.cleanup} to review` : videos ? `Videos: ${counts.videos ?? 0} to review` : concerts ? `Concerts: ${counts.concerts ?? 0} shows listed` : `${vis.length}${state.shortlistHidden && (state.view === "feed" || state.view === "catalog") ? ` of ${vis.length + state.shortlistHidden}` : ""} ${name} shown`);
@@ -105,6 +113,7 @@ function appendCards(count) {
     const it = lastVis[i]; const el = cardFor(it, tpl);
     const im = /** @type {HTMLImageElement | null} */ (el.querySelector(".art img")); if (im && i < 8) im.loading = "eager";
     el.classList.toggle("current", state.currentId === it.id);
+    el.classList.toggle("playing", state.playingId === it.id && $("#p-toggle").classList.contains("playing"));
     els.push(el);
   }
   state.rendered = to;
@@ -164,6 +173,7 @@ function deckActionsFor(videos) {
  * the music), so the section itself is never hidden, only emptied of layout (.off). @param {boolean} on */
 function showDeck(on) { $("#deck").classList.toggle("off", !on); $$("#deck-top, #deck-card, #deck-actions").forEach(el => { el.hidden = !on; }); }
 
+let lastDeckId = "";
 /** @param {FeedItem[]} vis */
 export function renderDeck(vis) {
   const host = $("#deck-card");
@@ -211,6 +221,8 @@ export function renderDeck(vis) {
   attachSwipe(el, it, 110);
   if (state.playingId === it.id) el.classList.add("current");
   host.replaceChildren(el);
+  if (lastDeckId && lastDeckId !== it.id) arrive(el);   // a new card on the deck settles in; a redraw of the same one does not
+  lastDeckId = it.id;
   $("#deck-play").classList.toggle("playing", state.playingId === it.id && state.playerReady && state.player.getPlayerState && state.player.getPlayerState() === 1);
   $("#deck-play").disabled = !yt.videoId;
 }
@@ -299,10 +311,10 @@ function applyLearned(el, it) {
   const sc = $(".score", el);
   if (it.p != null && !it._pick && !it._video) {   // the keep model's own words: a chance, not a score
     const pct = Math.max(1, Math.round(100 * /** @type {number} */ (it.p)));
-    sc.textContent = `${pct}%`;
+    sc.textContent = `${pct}%`; sc.dataset.p = String(pct); sc.style.setProperty("--p", String(pct));
     sc.title = `about ${pct} in 100 cards like this one get kept (the build's keep model, fitted on every card you have rated)${it.long_shot ? " · a long shot: under today's bar, shown to keep the model honest" : ""}${modelScored(it) ? "" : " · an act new to the station: placed by the newcomer lane, not by this chance"}${Math.abs(p.adj) >= 0.5 ? ` · your latest thumbs move it ${p.adj > 0 ? "up" : "down"} the list` : ""}`;
   } else {
-    sc.textContent = it.score ? scoreOf(it).toFixed(1) : "";
+    sc.textContent = it.score ? scoreOf(it).toFixed(1) : ""; delete sc.dataset.p;
     sc.title = p.adj ? `build score ${it.score.toFixed(1)} ${p.adj > 0 ? "+" : "−"} ${Math.abs(p.adj).toFixed(1)} learned from your keeps and skips` : "relevance score";
   }
   el.classList.toggle("long-shot", !!it.long_shot);

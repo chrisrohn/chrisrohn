@@ -25,17 +25,22 @@ import { wireAutoClean } from "./autoclean.js";
 import { wireNightly } from "./nightly.js";
 import { loadConcerts, wireConcerts } from "./concerts.js";
 import { loadVideos, wireVideos, refreshHeld } from "./videos.js";
+import { wireNav, leaveView, prepareView, restoreView, revealActiveTab } from "./nav.js";
 
 function wire() {
   const tabs = $$(".tab");
   /** @param {HTMLElement} b */
   const goTab = b => {
-    const was = state.view; state.view = b.dataset.view || "feed"; tabs.forEach(x => x.classList.toggle("active", x === b));
+    const was = state.view, to = b.dataset.view || "feed", moved = was !== to;
+    if (moved) leaveView(was);   // each tab keeps its own place: back to the Feed is back to the card you were on
+    state.view = to; tabs.forEach(x => x.classList.toggle("active", x === b));
     if ((was === "catalog") !== (state.view === "catalog")) fillSources();   // the chips are the feed's sources or the catalog's lists
     if (state.view === "catalog") loadCatalog().catch(() => {});
     if (state.view === "concerts") loadConcerts().catch(() => {});
     if (state.view === "videos") { loadVideos().catch(() => {}); if (isCurator() && tokenValid()) refreshHeld().catch(() => {}); }
+    if (moved) prepareView(to);
     state.deckIndex = 0; render();
+    if (moved) { restoreView(to); revealActiveTab(); }
   };
   tabs.forEach(b => b.addEventListener("click", () => goTab(b)));
   // a real tab list: the arrow keys move between tabs, Home/End jump, and only the open tab sits in the Tab order
@@ -101,6 +106,7 @@ function wire() {
   wireConcerts();  // the Concerts tab: when, how far, and in what order
   wireVideos();    // the Video tab: the library's videos, played in place, approved into the music-video playlist or passed
   wireKeys();
+  wireNav();   // per-tab scroll, the number keys and the shortcuts sheet, the phone tab strip, back to top
   wirePwa();
   wireGhPush();   // the ratings file for the build: a last push when the tab goes away, and the retries after a dropped connection
   applyLaunchParams();   // after the controls are wired: ?view=…, ?q=…, ?t=<id>, ?artist=, the share target and the app shortcuts
@@ -122,9 +128,10 @@ function wireOffline() {
 
 function boot() {
   $("#meta").textContent = "loading feed…"; $("#feed-failed").hidden = true;
+  document.body.classList.add("loading");   // the list draws placeholder cards until the feed is in (style.css)
   // a first visit reads the intro while the feed loads, laid out as the feed will be (the deck on a phone), so nothing moves when it lands
   document.body.classList.toggle("deck-mode", deckOn()); renderIntro();
-  load().then(() => { if (state.view === "concerts") loadConcerts().catch(() => {}); }).catch(e => { $("#meta").textContent = "The feed did not load. (" + e.message + ")"; $("#empty").hidden = false; $("#empty").textContent = state.online ? "No feed yet — run the Discover workflow once, or try again." : "Offline, and no feed cached yet."; $("#feed-failed").hidden = false; });
+  load().finally(() => document.body.classList.remove("loading")).then(() => { if (state.view === "concerts") loadConcerts().catch(() => {}); }).catch(e => { $("#meta").textContent = "The feed did not load. (" + e.message + ")"; $("#empty").hidden = false; $("#empty").textContent = state.online ? "No feed yet — run the Discover workflow once, or try again." : "Offline, and no feed cached yet."; $("#feed-failed").hidden = false; });
 }
 wire();
 boot();

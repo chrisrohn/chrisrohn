@@ -20,7 +20,7 @@ const CACHE = "newmusic-" + BUILD;
 const ART = "newmusic-art";                          // survives builds: artwork does not change with the app
 const ART_MAX = 400;
 const SHELL = ["/", "/index.html", "__APP_JS__", "__STYLE_CSS__", "__THEME_JS__", "/manifest.webmanifest", "/data/feed.json", "/data/catalog.json", "/data/concerts.json", "/data/duplicates.json", "/data/unavailable.json", "/data/videos.json",
-  "/privacy.html", "/terms.html", "/icons/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/apple-touch-icon.png", "/icons/favicon-32.png"];
+  "/privacy.html", "/terms.html", "/fonts/inter-latin.woff2", "/fonts/mono-latin.woff2", "/icons/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/apple-touch-icon.png", "/icons/favicon-32.png"];
 const SHELL_SET = new Set(SHELL);
 
 self.addEventListener("install", e => {

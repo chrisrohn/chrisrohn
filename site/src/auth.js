@@ -36,7 +36,7 @@ export function applyMode() {
     $("#signin").textContent = "Sign out";
   } else {
     who.hidden = true;
-    $("#signin").textContent = "Sign in with Google";
+    $("#signin").innerHTML = `Sign in<span class="signin-long"> with Google</span>`;   // phones show "Sign in": the tabs need the row
   }
   const cid = state.feed && state.feed.google && state.feed.google.client_id;
   $("#signin").disabled = !state.ready || !cid;
