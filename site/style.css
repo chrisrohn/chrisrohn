@@ -350,7 +350,8 @@ dialog { background: var(--card); color: var(--ink); border: 3px solid var(--ink
 dialog::backdrop { background: rgba(20, 20, 18, .55); backdrop-filter: blur(2px); }
 dialog[open] { animation: sheet-in var(--dur-2) var(--ease-out); }
 dialog[open]::backdrop { animation: fade-in var(--dur-2) ease-out; }
-@keyframes sheet-in { from { opacity: 0; transform: translateY(12px); } }
+/* entrances move but never fade: text is at full contrast from the first frame (axe measures mid-animation too) */
+@keyframes sheet-in { from { transform: translateY(12px); } }
 @keyframes fade-in { from { opacity: 0; } }
 .settings-form { padding: var(--s-6) var(--s-6) var(--s-5); display: flex; flex-direction: column; gap: var(--s-3); }
 .settings-form h2 { margin: 0 0 8px; font: 800 var(--fs-2xl)/1 var(--sans); letter-spacing: -.02em; text-transform: uppercase; padding-bottom: 10px; border-bottom: 3px solid var(--ink); display: flex; align-items: center; gap: 10px; }
@@ -387,8 +388,8 @@ details summary::marker { color: var(--accent); }
 .toast.up { border-left-color: var(--up); box-shadow: 5px 5px 0 var(--up); } .toast.up .toast-ic, .toast.up .toast-fuse { background: var(--up); color: #fff; }
 .toast.down, .toast.err { border-left-color: var(--down); box-shadow: 5px 5px 0 var(--down); } .toast.down .toast-ic, .toast.err .toast-ic, .toast.down .toast-fuse, .toast.err .toast-fuse { background: var(--down); color: #fff; }
 .toast.wrong { border-left-color: var(--wrong); box-shadow: 5px 5px 0 var(--wrong); } .toast.wrong .toast-ic, .toast.wrong .toast-fuse { background: var(--wrong); color: #fff; }
-@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 14px); } }
-@keyframes toast-out { to { opacity: 0; transform: translate(-50%, 10px); } }
+@keyframes toast-in { from { transform: translate(-50%, 14px); } }
+@keyframes toast-out { to { transform: translate(-50%, calc(100% + 40px)); } }
 @keyframes fuse { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 .toast .btn { flex: none; margin-left: var(--s-1); padding: 4px 10px; font-size: var(--fs-micro); color: var(--on-ink); border-color: var(--on-ink); background: transparent; box-shadow: none; }
 
@@ -963,7 +964,7 @@ body:not(.curator) .owner-only, body.guest .owner-only { display: none !importan
 .card.arrive { animation: arrive-row var(--dur-3) var(--ease-out); }
 .dcard.arrive { animation: arrive-deck var(--dur-3) var(--ease-out); }
 @keyframes arrive-row { from { background: color-mix(in srgb, var(--accent) 14%, var(--card)); } }
-@keyframes arrive-deck { from { opacity: 0; transform: translateY(10px) scale(.985); } }
+@keyframes arrive-deck { from { transform: translateY(10px) scale(.985); } }
 
 /* the feed on its way: placeholder rows in the ledger's own frame (art, artist, title, meta, chance), one every
    136px like the real cards, under a slow sheen, so nothing jumps when it lands */

@@ -1937,7 +1937,8 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
 test("a day ranked by the keep model: the chance on the card, the day's yield, the Last.fm notice and the Stats report", async ({ page }) => {
   await page.route("**/data/feed.json", async r => {
     const j = await (await r.fetch()).json();
-    j.items = j.items.filter(i => i.youtube && i.youtube.videoId).slice(0, 12).map((it, n) => ({ ...it, newcomer: false, carried: null, p: n === 3 ? 0.04 : 0.62 - n * 0.03, score: n === 3 ? 0.4 : 6.2 - n * 0.3, ...(n === 3 ? { long_shot: true, reasons: ["a long shot: shown to keep the ranking honest"] } : {}) }));
+    // backfill: the day's committed feed decides each card's year, and "new releases only" (on by default) must not hide one of these twelve
+    j.items = j.items.filter(i => i.youtube && i.youtube.videoId).slice(0, 12).map((it, n) => ({ ...it, newcomer: false, carried: null, backfill: true, p: n === 3 ? 0.04 : 0.62 - n * 0.03, score: n === 3 ? 0.4 : 6.2 - n * 0.3, ...(n === 3 ? { long_shot: true, reasons: ["a long shot: shown to keep the ranking honest"] } : {}) }));
     j.count = j.items.length;
     j.model = { outcomes: 17158, kept: 4100, since: "2026-09-20", holdout: 3432, holdout_from: "2026-11-18", auc: 0.727, auc_score: 0.654, top_half_keeps: 0.74, top_half_keeps_score: 0.67, base: 0.221, features: 53,
       calibration: [{ n: 686, said: 0.07, kept: 0.06 }, { n: 686, said: 0.15, kept: 0.14 }, { n: 686, said: 0.24, kept: 0.2 }, { n: 687, said: 0.36, kept: 0.3 }, { n: 687, said: 0.6, kept: 0.53 }],
