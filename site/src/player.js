@@ -146,7 +146,12 @@ export function seek(delta) {
   state.player.seekTo(dur ? Math.min(to, dur - 1) : to, true); updatePosition(); holdAudition();
 }
 /** The play/pause buttons show the pause icon while something plays (an SVG pair switched by class). @param {boolean} on */
-export function reflectPlaying(on) { $$("#deck-play, #p-toggle").forEach(b => b.classList.toggle("playing", on)); }
+export function reflectPlaying(on) {
+  $$("#deck-play, #p-toggle").forEach(b => b.classList.toggle("playing", on));
+  // the card that is sounding carries a small level meter on its art, wherever the keyboard focus has gone
+  $$(".card.playing").forEach(c => c.classList.remove("playing"));
+  if (on && state.playingId) $(`.card[data-id="${CSS.escape(state.playingId)}"]`)?.classList.add("playing");
+}
 /** @param {string} id */
 const lookup = id => byId(id) || visibleItems().find(x => x.id === id);
 

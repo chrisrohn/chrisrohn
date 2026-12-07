@@ -1604,7 +1604,7 @@ test("the Video tab: kept songs' videos and the library's, played in place, adde
   await expect(page.locator('#vid-list .card[data-id="video:libv2000000"]')).toHaveCount(0);
   await expect(page.locator("#now")).toContainText("Candle Flame");   // libv1000000 sat before it: the only card left plays
   await expect(page.locator("#count-videos")).toHaveText("1");
-  await page.locator(".toast button").click();   // Undo on the toast
+  await page.locator(".toast .btn").click();   // Undo on the toast
   await expect(page.locator('#vid-list .card[data-id="video:libv2000000"]')).toHaveCount(1);
   await expect(page.locator("#count-videos")).toHaveText("2");
   await page.keyboard.press("Escape");

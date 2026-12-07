@@ -34,6 +34,17 @@ writeFileSync(join(OUT, appName), js.text.replace(/\/\/# sourceMappingURL=.*$/m,
 if (map) writeFileSync(join(OUT, appName + ".map"), map.text);
 if (existsSync(join(OUT, "app.js"))) rmSync(join(OUT, "app.js"));
 
+// the type: Inter and JetBrains Mono, variable, latin and latin-ext, straight from their npm packages (style.css names
+// them under /fonts/, index.html preloads the two latin files, sw.js precaches them)
+const FONTS = {
+  "inter-latin.woff2": "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2",
+  "inter-latin-ext.woff2": "@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2",
+  "mono-latin.woff2": "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2",
+  "mono-latin-ext.woff2": "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-ext-wght-normal.woff2",
+};
+mkdirSync(join(OUT, "fonts"), { recursive: true });
+for (const [name, from] of Object.entries(FONTS)) cpSync(join("node_modules", from), join(OUT, "fonts", name));
+
 // the stylesheet and the pre-paint theme script: minified and hashed the same way
 /** @param {string} file @param {"css" | "js"} loader */
 async function asset(file, loader) {

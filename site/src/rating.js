@@ -14,6 +14,7 @@ import { render, deckOn, deckItem, focusCard } from "./render.js";
 import { play, stopPlayer, playerActive, autoplayOn } from "./player.js";
 import { credit } from "./feed.js";
 import { rateVideo, undoVideo, videoMark, VIDEO_ID } from "./videos.js";
+import { flyOut, arrive } from "./motion.js";
 
 const UP = "▲︎", DN = "▼︎", NE = "≠";   // the same glyphs as the buttons
 
@@ -48,7 +49,7 @@ export async function rate(id, decision, year) {
   const base = { decision, year, videoId: vid, artist: it.artist, title: it.display_title || it.title, sources: it.sources || [], tags: it.tags || [], match_kind: it.match_kind || null, affinity: it.affinity ?? null, at: Date.now() };
   if (needsYouTube && !state.online) {
     // no network: remember the decision, hide the card, file it when the connection is back (see replayQueued)
-    state.rated[id] = { ...base, queued: true, pending: true }; state.lastRated = id; persist(); render(); moveOn(id, idx, wasPlaying);
+    state.rated[id] = { ...base, queued: true, pending: true }; state.lastRated = id; persist(); flyOut(id, decision); render(); moveOn(id, idx, wasPlaying);
     toast(`${decision === "up" ? UP : DN} ${credit(it)} — queued, files when you are back online`, false, { label: "Undo", fn: () => undo(id) });
     return;
   }
@@ -58,6 +59,7 @@ export async function rate(id, decision, year) {
   // the card's sources and tags travel with the rating: the personal ranking and the stats learn from them later
   state.rated[id] = { ...base, pending: true }; state.lastRated = id;
   persist();
+  flyOut(id, decision);   // the card leaves the way the verdict went, drawn over the list that has already moved on
   render();
   moveOn(id, idx, wasPlaying);
   if (!needsYouTube) {
@@ -108,7 +110,7 @@ export async function undo(id) {
 export function undoLast() {
   const id = state.lastRated;
   // back to the card that came back: the deck turns to it, the list scrolls to it
-  const backTo = () => { if (!id) return; if (deckOn()) { const i = state.order.indexOf(id); if (i >= 0) { state.deckIndex = i; render(); } } else focusCard(id); };
+  const backTo = () => { if (!id) return; if (deckOn()) { const i = state.order.indexOf(id); if (i >= 0) { state.deckIndex = i; render(); } } else focusCard(id); arrive($(`.card[data-id="${CSS.escape(id)}"], .dcard[data-id="${CSS.escape(id)}"]`)); };
   if (id && id.startsWith(VIDEO_ID)) {   // the last verdict was on the Video tab
     const v = id.slice(VIDEO_ID.length); if (!videoMark(v)) { toast("Nothing to undo"); return; }
     undoVideo(v).then(() => { if (state.view === "videos") backTo(); }); return;

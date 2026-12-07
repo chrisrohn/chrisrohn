@@ -447,7 +447,7 @@ const itemFor = el => { const key = /** @type {HTMLElement} */ (el.closest(".dup
 /** @param {HTMLElement} el @param {Dupe} d */
 const rowFor = (el, d) => { const re = /** @type {HTMLElement} */ (el.closest(".drow")); return rowsOf(d).find(r => r.pid === re.dataset.pid && r.videoId === re.dataset.vid) || null; };
 /** @param {HTMLButtonElement} btn @param {() => Promise<void>} fn */
-async function busy(btn, fn) { btn.disabled = true; try { await fn(); } catch (e) { btn.disabled = false; toast("Could not do that: " + /** @type {Error} */ (e).message, true); } }
+async function busy(btn, fn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); try { await fn(); } catch (e) { btn.disabled = false; toast("Could not do that: " + /** @type {Error} */ (e).message, true); } finally { btn.removeAttribute("aria-busy"); } }
 
 /** Every click on the two lists: the row buttons, the song's own actions, and "show more". @param {MouseEvent} e */
 async function onClick(e) {
