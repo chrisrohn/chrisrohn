@@ -232,7 +232,8 @@ const views = n => n == null ? "" : n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0
 /** @type {Record<string, string>} */
 const VTYPE = { MUSIC_VIDEO_TYPE_ATV: "audio track", MUSIC_VIDEO_TYPE_OMV: "official video", MUSIC_VIDEO_TYPE_UGC: "user upload", MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC: "official upload", MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK: "private track" };
 /** The year playlists a copy can move to (the build's pinned ids). */
-export const moveYears = () => (state._years || []).map(String).filter(y => knownYear(y) || state.playlists[y]);
+// a song is out: never moved into a year still to come (a playlist made ahead for next year)
+export const moveYears = () => (state._years || []).filter(y => y <= new Date().getFullYear()).map(String).filter(y => knownYear(y) || state.playlists[y]);
 /** @param {Row} r @param {Dupe} d */
 function rowHtml(r, d) {
   const info = state.videoInfo[r.videoId]; const wrong = wrongYear(d, r); const ver = verifiedFor(d, r);

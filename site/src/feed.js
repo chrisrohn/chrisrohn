@@ -206,6 +206,8 @@ function watchForToday() {
     refreshFeed(true).catch(() => {}).finally(() => { if (!waitTimer) watchForToday(); });
   }, WAITING_POLL_MS);
 }
+// every year playlist there is (the audit reads a pinned future one too); filing never offers a year still to come
+// (years.js fillYearSelect, dupes.js moveYears, yearcheck.js)
 function fillYears() { const f = state.feed; state._years = (f?.years && f.years.length) ? f.years : range(new Date().getFullYear(), 1979); }
 /** @type {Record<string, string>} */
 const SOURCE_LABELS = { listenbrainz: "ListenBrainz", musicbrainz: "MusicBrainz", bandcamp: "Bandcamp", deezer: "Deezer", "deezer-editorial": "Deezer editorial", "deezer-related": "Deezer related", ytmusic: "YouTube Music", youtube: "YouTube channels", radio: "Radio plays", rss: "Blogs", spotify: "Spotify", reddit: "Reddit", apple: "Apple Music",

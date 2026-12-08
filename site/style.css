@@ -753,6 +753,8 @@ body.deck-videos.filters-open .filters.videos { display: none; }   /* the deck's
 
 /* unknown release year: the select shows a "year?" placeholder until you pick */
 select.year.unknown { border-color: var(--warn); color: var(--warn); border-style: dashed; }
+/* a year no catalogue has settled yet (year_check): Keep asks MusicBrainz first (site/src/yearcheck.js) */
+select.year.unchecked { border-style: dashed; }
 select.year.attention { animation: attention .5s ease 2; }
 @keyframes attention { 50% { transform: scale(1.08); box-shadow: 4px 4px 0 var(--warn); } }
 

@@ -11,6 +11,15 @@ import { $, esc, toast } from "./dom.js";
 
 const MB = "https://musicbrainz.org/ws/2/recording";
 const EXCLUDE = /compilation|live|dj-mix|remix|mixtape/i;
+// a take of its own (a remix, a live or acoustic version, an edit…): dated by its own releases, matched only to itself,
+// as the build does (discovery/years.py _own_recording, editions.same_recording)
+const TAKE = /[([]\s*[^()[\]]*\b(remix|mix|edit|rework|dub|version|live|acoustic|instrumental|demo|vip|bootleg)\b[^()[\]]*[)\]]\s*$|\s[-–—]\s[^-–—]*\b(remix|mix|edit|rework|dub|version|live|acoustic|instrumental|demo|vip)\b[^-–—]*$/i;
+// …but a radio edit, an extended or original mix, a single or album version is the original song
+const ORIGINAL_FORM = /\b(radio|single|album|extended|original|club|clean|explicit|short|long)\s+(edit|mix|version)\b/i;
+/** @param {string} s */
+const isTake = s => TAKE.test(String(s || "")) && !ORIGINAL_FORM.test(String(s || ""));
+// a bootleg, a pseudo-release (a translated tracklist) or a cancelled release never dates a song
+const UNOFFICIAL = /^(bootleg|pseudo-release|cancelled)$/i;
 let last = 0;   // MusicBrainz asks for one request per second per client
 
 /** @param {string} s */
@@ -25,6 +34,8 @@ const VERSION_DASH = new RegExp(String.raw`\s+[-–—]\s+[^-–—]*\b(?:${VERS
 /** @param {string} s */
 export const baseTitle = s => { let t = String(s || ""); for (let i = 0; i < 4; i++) { const n = t.replace(VERSION_GROUP, "").replace(VERSION_DASH, "").trim(); if (n === t) break; t = n; } return t || String(s || ""); };
 /** @param {string} s */
+const plain = s => norm(String(s || "").replace(/\s*[([](?:feat|ft|with)\.?\s[^)\]]*[)\]]/gi, "").replace(/\s+(feat|ft)\.?\s.*$/i, ""));
+/** @param {string} s */
 const lucene = s => s.replace(/[+\-&|!(){}[\]^"~*?:\\/]/g, " ").replace(/\s+/g, " ").trim();
 
 /** Every year MusicBrainz knows for recordings that match the card, earliest first. @param {FeedItem} it */
@@ -37,17 +48,20 @@ export async function findYears(it) {
   const r = await fetch(`${MB}?query=${encodeURIComponent(q)}&fmt=json&limit=15`, { headers: { Accept: "application/json" } });
   if (!r.ok) throw new Error(`MusicBrainz answered ${r.status}`);
   const data = await r.json();
-  const ours = norm(it.artist), want = core(title);
+  const ours = norm(it.artist);
+  const own = isTake(title);              // a remix is matched to that remix only, and dated by its own releases
+  const want = own ? plain(title) : core(title);
   /** @type {{year: number, release: string, date: string}[]} */
   const found = [];
   for (const rec of data.recordings || []) {
     const credit = (rec["artist-credit"] || []).map((/** @type {any} */ c) => norm(c.name || c.artist?.name || "")).join(" ");
     if (!credit.includes(ours) && !ours.includes(credit)) continue;
-    if (core(rec.title) !== want) continue;
+    if (own ? plain(rec.title) !== want : (isTake(rec.title) || core(rec.title) !== want)) continue;
     for (const rel of rec.releases || []) {
+      if (UNOFFICIAL.test(String(rel.status || ""))) continue;
       const rg = rel["release-group"] || {}; const types = [...(rg["secondary-types"] || []), rg["primary-type"] || ""].join(" ");
-      if (EXCLUDE.test(types)) continue;
-      const date = rg["first-release-date"] || rel.date || ""; const y = parseInt(date.slice(0, 4), 10);
+      if (EXCLUDE.test(types) && !(own && /remix/i.test(types) && !/compilation|dj-mix/i.test(types))) continue;
+      const date = (own ? rel.date : rg["first-release-date"] || rel.date) || ""; const y = parseInt(date.slice(0, 4), 10);
       if (it.reissue_year && y >= it.reissue_year) continue;   // the reissue itself, not the original
       if (Number.isFinite(y)) found.push({ year: y, release: rel.title || rg.title || "?", date });
     }

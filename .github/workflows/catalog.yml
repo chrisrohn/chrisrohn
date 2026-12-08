@@ -3,7 +3,9 @@ name: Catalog
 # Builds the catalog (site/data/catalog.json: the whole Last.fm play history, reviewed song by song) and publishes
 # the site. Its own job, twice a day, so the lookups get a full 45 minutes each time instead of the feed's leftovers:
 # a history of tens of thousands of tracks is resolved and dated a batch a run. Nothing here writes to your YouTube
-# Music playlists: only a thumb pressed on the site does that.
+# Music playlists: only a thumb pressed on the site does that. Each run first dates the published feed's cards the
+# morning build had no time to check (`year_check: "pending"`, discovery/build.py recheck_years) and rewrites
+# site/data/feed.json with what the catalogues said, so those cards are verified by lunchtime and again by evening.
 
 on:
   schedule:

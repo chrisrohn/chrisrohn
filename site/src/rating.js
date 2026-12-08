@@ -8,6 +8,7 @@ import { state, persist, byId, skipsInYouTube, quotaLeft } from "./state.js";
 import { $, toast } from "./dom.js";
 import { isCurator, ensureToken, needSignIn } from "./auth.js";
 import { yearGuess, yearOf } from "./years.js";
+import { checkYear } from "./yearcheck.js";
 import { schedulePush } from "./sync.js";
 import { titleFor, skippedTitle, playlistFor, skippedPlaylist, addToPlaylist, removePlaylistItem, playlistItemsFor, knownYear } from "./youtube.js";
 import { render, deckOn, deckItem, focusCard } from "./render.js";
@@ -43,6 +44,12 @@ export async function rate(id, decision, year) {
     return;
   }
   year = year || yearOf(it);
+  if (decision === "up" && !it._pick) {
+    // nothing is filed on a year no one has checked, nor under a year after the song was out (yearcheck.js)
+    const checked = await checkYear(it, +year);
+    if (checked == null) return;
+    year = checked;
+  }
   const needsYouTube = decision === "up" || (decision === "down" && skipsInYouTube());
   const wasPlaying = state.playingId === id && playerActive(); const idx = state.order.indexOf(id);
   // the card's sources, tags and how the profile knew the act travel with the rating: the personal ranking learns from them

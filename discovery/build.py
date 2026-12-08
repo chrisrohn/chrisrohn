@@ -47,7 +47,7 @@ from .score import dedupe, diversify, score_items
 from .sources import run_sources
 from .unavailable import build_report as unavailable_report
 from .util import DATA_DIR, SITE_DATA_DIR, Deadline, Http, backfill_years, log, read_json, safe_url, utcnow, write_json
-from .years import annotate_duplicate_years, verify_years
+from .years import annotate_duplicate_years, known_years, prewarm, verify_years
 
 FEED_PATH = SITE_DATA_DIR / "feed.json"
 STATE_PATH = DATA_DIR / "state.json"
@@ -125,7 +125,9 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     max_items = int(rcfg.get("max_items", 200))
     today = date.today()
     # the current timeframe first; the older releases the artist watch found are candidates only to fill a gap
-    fresh, older = split_fresh(items, cfg, today)
+    # the lane is the song's own year where the year cache already knows it (free): a source calling a 2019 song a
+    # 2026 release (a re-upload, a reissue that does not say so) puts it with the older songs, not this year's
+    fresh, older = split_fresh(items, cfg, today, known_years(items))
     fresh = [i for i in fresh if i.score >= floor]
     older = [i for i in older if i.score >= floor]
     # what the resolver's cache already knows, free of charge: a match that is already in a playlist is hidden here,
@@ -162,6 +164,9 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     lookups = sum(1 for i in items if states.get(i.key, (LOOKUP, None))[0] == LOOKUP)
     log.info("%d candidates in the current timeframe (%d can be cards today, %d riding along for a heal or a retry), %d older ones held in reserve (%d live); "
              "%d need a YouTube lookup (backfill window %d years)", len(fresh), fresh_live, len(fresh) - fresh_live, len(older), older_live, lookups, backfill_years(cfg))
+    # the year lookups start now, beside YouTube's (other hosts, no waiting on each other): by the time the day is
+    # composed most of its cards have their year in the cache, and verify_years only finishes the rest
+    warm = prewarm(fresh + older, cfg, http, yt_deadline)
     resolve_all(items, cfg, yt_deadline, avoid=profile["wrong_videos"])
     # resolution renames a release to the track its video is (promote), which can give it the key of a track already in
     # the list; the score order puts the stronger one first, so the merge keeps its video and folds in the other's sources
@@ -200,7 +205,12 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     items, quality, day_size = quality_day(items, cfg, profile, max_items)
     # the day: the best vetted cards, and the best newcomers that fit the format spread evenly among them
     items, lane = newcomers.compose(items, cfg, profile, day_size)
+    if warm is not None:
+        warm.join()
     verify_years(items, cfg, http, deadline)
+    # the older lane was chosen by the year the source stated; now that each card has its own, a "filling in" card
+    # says the year it really is, one that is this year's is not filling in, and one older than the window leaves
+    items = relabel_backfill(items, cfg, today)
     # a verified year can differ from the one the source stated (a reissue, a remaster), and the year is part of what
     # the model knows: the day's cards are given their final chance and order now that every year is the song's own
     items = settle(items, profile)
@@ -448,6 +458,69 @@ def _email_hash(email: str) -> str:
     return hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()
 
 
+YEAR_FIELDS = ("year", "year_source", "year_confidence", "year_evidence", "year_check", "original_year", "reissue_year")
+
+
+def recheck_years(cfg: dict, budget_minutes: float | None = None, http=None) -> dict:
+    """Between builds (the Discover workflow's hourly runs, `python -m discovery years`): the published cards whose
+    year no catalogue has been asked about yet (year_check "pending": the build ran out of time) are looked up now,
+    and feed.json is rewritten with what was found — so a card is checked within the hour, not tomorrow. The full
+    item comes from the carry-over store (data/carryover.json keeps every card shown, with the fields feed.json
+    leaves out); nothing else in the feed changes. Returns the counts, `changed` saying whether feed.json was
+    rewritten."""
+    feed = read_json(FEED_PATH, None)
+    rows = (feed or {}).get("items") or []
+    todo = [r for r in rows if r.get("year_check") == "pending"]
+    out = {"pending": len(todo), "looked": 0, "settled": 0, "changed": False}
+    if not todo:
+        log.info("years: every card in the published feed has been checked; nothing to do")
+        return out
+    store = carryover.load()
+    items: list[Item] = []
+    for r in todo:
+        row = (store.get(r.get("id")) or {}).get("item")
+        if not row:
+            continue
+        try:
+            it = carryover.item_from(row)
+        except TypeError:
+            continue
+        if it.key != r.get("id"):
+            continue
+        it.score = float(r.get("score") or 0)
+        it.backfill = bool(r.get("backfill"))
+        it.reasons = list(r.get("reasons") or [])
+        items.append(it)
+    counts = verify_years(items, cfg, http or Http("sources", ttl_hours=20), Deadline(budget_minutes))
+    out["looked"] = counts["looked"]
+    by_id = {it.key: it for it in items}
+    today = date.today()
+    since = today.year - (backfill_years(cfg) or 0)
+    for r in rows:
+        it = by_id.get(r.get("id"))
+        if it is None or it.year_check == "pending":
+            continue
+        out["settled"] += 1
+        for k in YEAR_FIELDS:
+            r[k] = getattr(it, k)
+        if (link := safe_url(it.links.get("Data provided by Discogs"))):
+            r.setdefault("links", {})["Data provided by Discogs"] = link
+        if r.get("backfill") and it.year and not it.year_check:
+            # the same relabel as the build's (relabel_backfill), short of taking a published card away
+            if it.year >= today.year:
+                r["backfill"] = False
+                r["reasons"] = [x for x in r.get("reasons") or [] if not x.startswith(_FILLING)]
+            elif it.year >= since:
+                r["reasons"] = [f"{_FILLING} {it.year}" if x.startswith(_FILLING) else x for x in r.get("reasons") or []]
+    if out["settled"]:
+        feed["years_checked_at"] = utcnow().isoformat()
+        write_json(FEED_PATH, feed, compact=True)
+        out["changed"] = True
+    log.info("years: %d published cards were waiting on a year check; %d looked up, %d settled, %d still waiting",
+             out["pending"], out["looked"], out["settled"], out["pending"] - out["settled"])
+    return out
+
+
 def release_year(it: Item) -> int | None:
     """The year a source stated for an item: its release (or sighting) date, else the year it named."""
     if it.release_date:
@@ -455,23 +528,33 @@ def release_year(it: Item) -> int | None:
     return it.stated_year or it.year
 
 
-def is_fresh(it: Item, cfg: dict, today: date | None = None) -> bool:
+def is_fresh(it: Item, cfg: dict, today: date | None = None, known: int | None = None) -> bool:
     """The current timeframe: dated (released or sighted) within `ranking.fresh_days`, or from this calendar year at
     all — a feed of new music counts everything released this year as current, whatever month it landed in. An item
-    with no date and no year is current too: a blog post gets its sighting date later."""
+    with no date and no year is current too: a blog post gets its sighting date later.
+
+    `known` is the song's own year when the year cache has verified it: a release the source dates now but the
+    catalogues know from an earlier year (a re-upload, a reissue that does not say so) is not current — only last
+    year's song released inside the window still is. A sighting (radio, a blog, a channel) is what is being heard
+    now and stays current whatever its year; it is filed under that year all the same."""
     today = today or date.today()
     days = int((cfg.get("ranking") or {}).get("fresh_days", 90) or 90)
+    claims_release = bool(it.stated_year) or (it.release_date is not None and it.date_kind == "release")
+    if known is not None and claims_release and known < today.year:
+        return known == today.year - 1 and it.release_date is not None and (today - it.release_date).days <= days
     if it.release_date and (today - it.release_date).days <= days:
         return True
     y = release_year(it)
     return y is None or y >= today.year
 
 
-def split_fresh(items: list[Item], cfg: dict, today: date | None = None) -> tuple[list[Item], list[Item]]:
+def split_fresh(items: list[Item], cfg: dict, today: date | None = None, known: dict[str, int] | None = None) -> tuple[list[Item], list[Item]]:
     """Partition scored items into the current timeframe and the backfill window (older, back to `backfill.years`,
-    flagged `backfill`); anything older than the window is dropped. With backfill off everything is current, as
+    flagged `backfill`); anything older than the window is dropped. `known` holds the years the year cache has
+    verified (years.known_years), which win over what a source stated. With backfill off everything is current, as
     before. Both halves keep their order."""
     today = today or date.today()
+    known = known or {}
     years = backfill_years(cfg)
     if not years:
         return list(items), []
@@ -479,12 +562,44 @@ def split_fresh(items: list[Item], cfg: dict, today: date | None = None) -> tupl
     older: list[Item] = []
     since = today.year - years
     for it in items:
-        if is_fresh(it, cfg, today):
+        k = known.get(it.key)
+        if is_fresh(it, cfg, today, k):
             fresh.append(it)
-        elif (release_year(it) or 0) >= since:
+        elif (k or release_year(it) or 0) >= since:
             it.backfill = True
             older.append(it)
     return fresh, older
+
+
+_FILLING = "filling in from"
+
+
+def relabel_backfill(items: list[Item], cfg: dict, today: date | None = None) -> list[Item]:
+    """After verify_years: the "filling in" cards were chosen by the year their source stated. A card whose checked
+    year (no year check outstanding) is this year's is current music, not filling in; one older than the backfill
+    window was never what the window is for (a 1981 song on a 2024 reissue) and leaves the day; the rest say the year
+    they really are."""
+    today = today or date.today()
+    years = backfill_years(cfg)
+    if not years:
+        return items
+    since = today.year - years
+    out: list[Item] = []
+    dropped = 0
+    for it in items:
+        if it.backfill and it.year and not it.year_check:
+            if it.year >= today.year:
+                it.backfill = False
+                it.reasons = [r for r in it.reasons if not r.startswith(_FILLING)]
+            elif it.year < since:
+                dropped += 1
+                continue
+            else:
+                it.reasons = [f"{_FILLING} {it.year}" if r.startswith(_FILLING) else r for r in it.reasons]
+        out.append(it)
+    if dropped:
+        log.info("backfill: %d older cards left the day, their own year before %d (the source dated a later edition)", dropped, since)
+    return out
 
 
 def fill_from_backfill(items: list[Item], cfg: dict) -> tuple[list[Item], dict]:
@@ -504,7 +619,7 @@ def fill_from_backfill(items: list[Item], cfg: dict) -> tuple[list[Item], dict]:
     take = older[: max(0, min(cap, max(floor, target - supply)))] if backfill_years(cfg) else []
     for it in take:
         y = release_year(it)
-        it.reasons.append(f"filling in from {y}" if y else "filling in from an earlier year")
+        it.reasons.append(f"{_FILLING} {y}" if y else f"{_FILLING} an earlier year")
 
     if older or take:
         log.info("backfill: %d playable current cards (target %d); %d of %d older playable candidates fill the gap", supply, target, len(take), len(older))

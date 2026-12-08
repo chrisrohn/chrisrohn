@@ -9,6 +9,8 @@
   cleanup           the nightly clean-up of the year playlists (one copy of each take, playable, in its verified year)
                     → site/data/cleanup.json; writes only with YT_CLIENT_ID/YT_CLIENT_SECRET/YT_REFRESH_TOKEN set
   spins             log what the followed SomaFM and DI.FM channels aired this hour → data/cache/spins.json (spins.py)
+  years             between builds: look up the year of every published card not checked yet, rewrite feed.json
+                    (`resolve.recheck_minutes`; the Catalog workflow runs it first)
   seed-everynoise   scrape frozen Everynoise genre pages into data/seeds_everynoise.json
 """
 from __future__ import annotations
@@ -38,6 +40,7 @@ def _parser() -> argparse.ArgumentParser:
     clean.add_argument("--auth", action="store_true", help="one-time sign-in: print the refresh token for the YT_REFRESH_TOKEN secret")
     clean.add_argument("--store", action="store_true", help="with --auth, inside GitHub Actions: save the sign-in as the YTMUSIC_OAUTH_JSON secret (ADMIN_PAT) instead of printing it")
     sub.add_parser("spins", help="log what the followed radio channels aired this hour (data/cache/spins.json)")
+    sub.add_parser("years", help="check the year of every published card the build had no time for (rewrites site/data/feed.json)")
     sub.add_parser("seed-everynoise", help="scrape frozen Everynoise genre pages into data/seeds_everynoise.json")
     return p
 
@@ -68,9 +71,14 @@ def main(argv: list[str] | None = None) -> int:
         build_feed(cfg)
         return 0
     if cmd == "catalog":
+        from .build import recheck_years
         from .catalog import build_catalog
 
-        build_catalog(cfg)
+        # the published feed's cards the build had no time to date come first: they are today's, the catalog's are not
+        t0 = time.monotonic()
+        recheck_years(cfg, float((cfg.get("resolve") or {}).get("recheck_minutes", 8) or 0) or None)
+        total = float((cfg.get("catalog") or {}).get("time_budget_minutes", 35) or 35)
+        build_catalog(cfg, deadline_minutes=max(1.0, total - (time.monotonic() - t0) / 60))
         return 0
     if cmd == "concerts":
         from .concerts import build_concerts
@@ -128,6 +136,11 @@ def main(argv: list[str] | None = None) -> int:
             # join it); lookups only with what is left of the job, the Videos workflow does the bulk of them
             left = float((cfg.get("videos") or {}).get("job_budget_minutes", 41)) - (time.monotonic() - t0) / 60
             build_videos(cfg, deadline_minutes=max(0.0, left))
+        return 0
+    if cmd == "years":
+        from .build import recheck_years
+
+        recheck_years(cfg, float((cfg.get("resolve") or {}).get("recheck_minutes", 8) or 0) or None)
         return 0
     if cmd == "spins":
         from .spins import collect

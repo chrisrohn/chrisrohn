@@ -126,7 +126,30 @@ Every year found is kept as evidence (hover the year badge on the site to see it
 trusted tier wins: ✓ = catalogue-verified, plain = a store/source date, ? = weak hint. If nothing anywhere says when
 a song came out the card shows `year?` and Keep refuses until you pick, so a catalogue track can't slip into this
 year's playlist by default. Lookups are cached and budgeted per run (`resolve.max_year_lookups_per_run`; MusicBrainz
-allows 1 request/s), undated tracks first.
+allows 1 request/s), never-asked cards first.
+
+What keeps a song out of the wrong year playlist (`discovery/years.py`, `site/src/yearcheck.js`):
+
+- **Never after it was out.** A card plays, so it has been released: no year after this one, nor after the day it
+  was first heard on the radio or read about. A song only catalogued under a coming album is dated the year it is out
+  (*out before its catalogued release*), and the year select never offers a year still to come.
+- **One product, one witness.** The source's own date, YouTube Music's year, the YouTube album and the upload's date
+  all describe the upload in hand; agreeing with each other proves nothing. ✓ needs an identified recording
+  (MusicBrainz recording or ISRC, a Discogs master) or two independent catalogues. MusicBrainz bootlegs,
+  pseudo-releases and cancelled releases never date a song beside an official release.
+- **Every card is checked, or says it isn't.** Lookups run four at a time (`resolve.year_workers`; each catalogue
+  keeps its own pace) and start in the background while the build resolves YouTube (`resolve.year_prewarm`). A card
+  the build still had no time for is marked *not checked yet* (`year_check: pending`), and each Catalog run first
+  looks those up and rewrites `feed.json` (`resolve.recheck_minutes`; `python -m discovery years` by hand).
+- **Disagreement is asked, not guessed.** A card whose only date is the upload's (an older year no catalogue knows:
+  *unverified*), or where a catalogue, a store or the upload dates the song earlier than the year chosen (*sources
+  disagree*), shows `2022? · …` with a dashed year select. **Keep on such a card asks MusicBrainz first** (one request):
+  if it agrees the card is filed at once; otherwise the earliest year is selected, the toast says who said what, and
+  the next Keep files whatever the select then shows. A year you pick by hand is never second-guessed.
+- **The lanes follow the song's own year.** A source calling a 2019 song a new release (a re-upload, an unmarked
+  reissue) puts it among the older songs once the year cache knows it, and a *filling in* card says its real year —
+  or leaves the day when it is older than the backfill window (a 1981 song on a 2024 reissue). Radio plays stay
+  current (they are what is being heard now) and are filed under their own year.
 
 **Sessions:** Google access tokens last an hour; the site renews them silently on your next tap, so you stay signed in
 for as long as your Google session lasts. Signing out only forgets that device. To disconnect the site from your

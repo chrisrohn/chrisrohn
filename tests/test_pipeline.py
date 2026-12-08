@@ -415,24 +415,27 @@ def test_verify_years_identifier_chain(monkeypatch):
         Item(artist="KEXP Act", title="Dated", kind="track", release_date=date(2009, 5, 11), sources=["radio:KEXP"]),                 # only the stated date
         Item(artist="Blogger", title="Old Song", kind="track", release_date=today, date_kind="sighting", sources=["rss:Blog"]),        # post date is a hint
     ]
-    resolve.verify_years(items, _cfg(), FakeHttp())
+    cfg = _cfg()
+    cfg["resolve"] = {**cfg["resolve"], "year_workers": 1}     # one at a time, so the order of the requests can be checked
+    resolve.verify_years(items, cfg, FakeHttp())
     r, j, tiga, rac, s, n, kexp, blog = items
     assert (r.year, r.year_source, r.year_confidence, r.original_year) == (2016, "musicbrainz", "high", 2016)   # compilation ignored; today's date = reissue
     assert "MusicBrainz recording: 2016" in r.year_evidence and "ISRC registration year: 2016" in r.year_evidence
-    assert (j.year, j.year_source, j.year_confidence) == (2021, "musicbrainz-search", "high")
+    assert (j.year, j.year_source, j.year_confidence, j.year_check) == (2021, "musicbrainz-search", "medium", "")   # a text search alone: one witness
     assert (tiga.year, tiga.year_source, tiga.year_confidence) == (2009, "musicbrainz-isrc", "high")             # not the 2019 reissue
     assert (rac.year, rac.year_source, rac.year_confidence) == (2014, "discogs", "high")
-    assert (s.year, s.year_source, s.year_confidence) == (2019, "itunes", "medium")
-    assert (n.year, n.year_source, n.year_confidence) == (None, "unknown", "low")                                   # never guess "this year"
-    assert (kexp.year, kexp.year_source, kexp.year_confidence) == (2009, "release-date", "medium")
-    assert (blog.year, blog.year_source, blog.year_confidence) == (today.year, "feed-date", "low")
+    assert (s.year, s.year_source, s.year_confidence, s.year_check) == (2019, "itunes", "medium", "")
+    assert (n.year, n.year_source, n.year_confidence, n.year_check) == (None, "unknown", "low", "")                 # never guess "this year"
+    # an older year only the source states, no catalogue knowing the song: filed only once the site has checked it
+    assert (kexp.year, kexp.year_source, kexp.year_confidence, kexp.year_check) == (2009, "release-date", "low", "unverified")
+    assert (blog.year, blog.year_source, blog.year_confidence, blog.year_check) == (today.year, "feed-date", "low", "unverified")
     # the LB query used the plain title, never "… feat. Speak"; undated tracks were looked up before dated ones
     lb = [p for u, p in calls if "metadata/lookup" in u]
     assert {"artist_name": "RAC", "recording_name": "I Should've Guessed", "metadata": "true", "inc": "release"} in lb
     names = [p["artist_name"] for p in lb]
     assert names.index("Tiga") < names.index("Roosevelt")
     # second run: everything comes from the cache, no HTTP at all
-    calls.clear(); resolve.verify_years(items, _cfg(), FakeHttp())
+    calls.clear(); resolve.verify_years(items, cfg, FakeHttp())
     assert not calls and tiga.year == 2009
     assert r.to_dict()["year_evidence"][0] == "MusicBrainz recording: 2016"
 
@@ -715,9 +718,12 @@ def test_cli_parses_commands(monkeypatch):
     monkeypatch.setattr(build, "build_feed", lambda cfg, budget_minutes=None: calls.append("build" if budget_minutes is None else f"build<{budget_minutes:.0f}"))
     monkeypatch.setattr(profile, "build_profile", lambda cfg, http: calls.append("profile"))
     monkeypatch.setattr(catalog, "build_catalog", lambda cfg, deadline_minutes=None: calls.append("catalog" if deadline_minutes is None else f"catalog<{deadline_minutes:.0f}"))
+    monkeypatch.setattr(build, "recheck_years", lambda cfg, minutes=None, http=None: calls.append(f"years<{minutes:.0f}"))
     monkeypatch.setattr(cli, "_profile_stale", lambda cfg: False)
     assert cli.main(["build"]) == 0 and calls == ["build"]                      # `build` alone is unbounded
-    assert cli.main(["catalog"]) == 0 and calls[-1] == "catalog"
+    # the catalog first dates the published feed's unchecked cards, then has the rest of its own window
+    assert cli.main(["catalog"]) == 0 and calls[-2:] == ["years<8", "catalog<35"]
+    assert cli.main(["years"]) == 0 and calls[-1] == "years<8"
     # `daily` hands the feed what is left of the job's budget after the profile build, so the workflow's timeout
     # never kills the run with the day's data unwritten
     assert cli.main(["daily", "--rebuild-profile"]) == 0 and calls[-2:] == ["profile", "build<36"]   # the catalog is its own workflow …
@@ -807,14 +813,16 @@ def test_collapse_shared_videos():
 def test_decide_uses_the_stated_year():
     from discovery.years import decide
 
+    today = date(2026, 12, 8)
     it = Item(artist="Nina", title="To See You", kind="track", stated_year=2026)
-    year, source, conf, ev = decide({}, it)
-    assert (year, source, conf) == (2026, "ytmusic-year", "medium")
+    year, source, conf, ev = decide({}, it, today)
+    assert (year, source, conf) == (2026, "ytmusic-year", "medium")  # out this year, no catalogue knows it yet
     it.youtube = {"videoId": "v", "year": "2026"}
-    assert decide({}, it)[2] == "high"                             # the album page agrees
-    assert decide({"musicbrainz": 1998}, it)[:2] == (1998, "musicbrainz")   # a catalogue fact beats a stated year
+    assert decide({}, it, today)[2] == "medium"                      # the album page is the same product: one witness, not two
+    assert decide({"deezer": 2026}, it, today)[2] == "high"          # a store is a second witness
+    assert decide({"musicbrainz": 1998}, it, today)[:2] == (1998, "musicbrainz")   # a catalogue fact beats a stated year
     it.release_date, it.date_kind = date(2026, 9, 5), "sighting"
-    assert decide({}, it)[:2] == (2026, "ytmusic-year")             # a sighting date never outranks the stated year
+    assert decide({}, it, today)[:2] == (2026, "ytmusic-year")       # a sighting date never outranks the stated year
 
 
 def test_learn_from_history_moves_scores_without_quota(tmp_path):
@@ -2586,3 +2594,157 @@ def test_cleanup_verified_year_is_never_the_reissue():
     years.annotate_duplicate_years([d], _cfg(), FakeHttp())
     assert d["verified_year"] == 2012 and "original of a reissue" in d["verified_source"]
     assert years.decide_found({"deezer": 2023}, years.reissue_of(["Song (2023 Remaster)"])) == (None, None)
+
+
+# ---------------------------------------------------------------- the year a card is filed under (discovery/years.py)
+def test_a_card_is_never_dated_after_it_was_out():
+    """A song in the feed has been released: a catalogue year after this year (an announced album) or after the day it
+    was first heard is never its year — the song is dated the year it is out."""
+    from discovery.years import assess
+
+    today = date(2026, 12, 8)
+    single = Item(artist="Lambrini Girls", title="Bang Bang Bang", kind="track")
+    year, source, conf, ev, check = assess({"musicbrainz-search": 2027}, single, today)
+    assert (year, source, check) == (2026, "pre-release", "")                    # out now, catalogued under next year's album
+    assert assess({"musicbrainz": 2027, "deezer": 2026, "isrc": 2026}, single, today)[:2] == (2026, "deezer")
+    heard = Item(artist="Act", title="Song", kind="track", release_date=date(2025, 11, 2), date_kind="sighting")
+    assert assess({"deezer": 2026}, heard, today)[:2] == (2025, "pre-release")    # on the radio in 2025: not a 2026 song
+    assert all(e.year <= 2026 for e in assess({"musicbrainz": 2027, "itunes": 2027}, single, today)[3])
+
+
+def test_the_upload_and_its_source_are_one_witness():
+    """The source's own date, the YouTube Music year, the YouTube album and the upload's date all describe the product
+    in hand: agreeing with each other proves nothing. An older year only they give is checked before it is filed."""
+    from discovery.years import assess
+
+    today = date(2026, 12, 8)
+    old = Item(artist="Kooks", title="Runaway", kind="track", release_date=date(2011, 9, 5), stated_year=2011, youtube={"videoId": "v", "year": "2011"})
+    year, source, conf, _ev, check = assess({}, old, today)
+    assert (year, conf, check) == (2011, "low", "unverified")
+    assert assess({"musicbrainz-search": 2011}, old, today)[2:5:2] == ("high", "")     # a catalogue agrees: two witnesses
+    new = Item(artist="Act", title="New", kind="track", release_date=date(2026, 11, 20), youtube={"videoId": "v", "year": "2026"})
+    assert assess({}, new, today)[2] == "medium" and assess({}, new, today)[4] == ""   # out this year, no catalogue has it yet
+    assert assess({"deezer": 2026}, new, today)[2] == "high"
+
+
+def test_sources_that_disagree_are_asked_about_not_guessed():
+    """A catalogue or store with an earlier year left out by the rules, or the upload itself two years older than the
+    catalogue's answer: the card says the sources disagree, and the site asks before filing."""
+    from discovery.years import assess
+
+    today = date(2026, 12, 8)
+    juno = Item(artist="Juno Francis", title="Labyrinth", kind="track", stated_year=2022, youtube={"videoId": "v", "year": "2022"})
+    year, _source, conf, _ev, check = assess({"musicbrainz-search": 2025}, juno, today)
+    assert (year, conf, check) == (2025, "low", "conflict")
+    song = Item(artist="Act", title="Song", kind="track")
+    assert assess({"musicbrainz": 2015, "itunes": 2008}, song, today)[4] == "conflict"  # a store knows it seven years earlier
+    assert assess({"musicbrainz": 2015, "itunes": 2014}, song, today)[:2] == (2014, "itunes")   # the single a year before: settled
+    assert assess({"musicbrainz": 2015, "itunes": 2014}, song, today)[4] == ""
+    reissue = Item(artist="Front 242", title="Principles", kind="track", stated_year=2024, youtube={"videoId": "v", "year": "2024"})
+    assert assess({"musicbrainz-search": 1981}, reissue, today)[0::4] == (1981, "")     # a later upload is a re-release, not doubt
+
+
+def test_musicbrainz_bootlegs_never_date_a_song():
+    from discovery.years import _earliest_from_releases
+
+    rec = {"releases": [
+        {"date": "1977-06-01", "status": "Bootleg", "release-group": {"first-release-date": "1977-06-01"}},
+        {"date": "1979-01-01", "status": "Cancelled", "release-group": {"first-release-date": "1979-01-01"}},
+        {"date": "1978-03-23", "status": "Official", "release-group": {"first-release-date": "1978-03-23"}}]}
+    assert _earliest_from_releases(rec) == 1978
+    assert _earliest_from_releases({"releases": [{"date": "1977-06-01", "status": "Bootleg", "release-group": {}}]}) == 1977   # nothing else known
+
+
+def test_cards_no_catalogue_was_asked_about_are_pending_and_looked_up_first(monkeypatch):
+    """Over the budget a card is "pending" whatever its upload says; the lookups run a few at a time and the cards with
+    no entry at all come before those looked up under older rules."""
+    from discovery import years
+
+    asked = []
+
+    class FakeHttp:
+        def get(self, url, **kw):
+            p = kw.get("params", {})
+            if url.endswith("/recording/"):
+                asked.append(p["query"])
+                return {"recordings": [{"title": "Song", "artist-credit": [{"name": "Act"}], "releases": [{"date": "2019-05-01", "status": "Official", "release-group": {}}]}]}
+            return {} if "listenbrainz" in url else {"data": []} if "deezer" in url else {"results": []}
+
+    cfg = _cfg()
+    cfg["resolve"] = {**cfg["resolve"], "max_year_lookups_per_run": 1, "year_chain": "fast"}
+    old = Item(artist="Old", title="Rules", kind="track", score=9.0)
+    util.write_json(years.YEAR_CACHE, {old.key: {"v": years.CACHE_VERSION, "m": 3, "found": {"musicbrainz-search": 2012}}})
+    new = Item(artist="Act", title="Song", kind="track", score=1.0, release_date=date(2026, 11, 1), youtube={"videoId": "v", "year": "2026"})
+    late = Item(artist="Late", title="Comer", kind="track", score=0.5, stated_year=2026)
+    counts = years.verify_years([old, new, late], cfg, FakeHttp(), yt=False)
+    assert len(asked) == 1 and "Act" in asked[0]                    # the never-asked card first, despite the lower score
+    assert (new.year, new.year_check) == (2019, "")                 # a 2019 song a source called a 2026 release: filed in 2019
+    assert (old.year, old.year_check) == (2012, "")                 # older rules, still a catalogue answer
+    assert (late.year, late.year_check, late.year_confidence) == (2026, "pending", "low")
+    assert counts["pending"] == 1 and counts["left"] == 2               # the pending card and the older-rules refresh
+
+
+def test_parallel_lookups_reach_every_card(monkeypatch):
+    from discovery import years
+
+    class FakeHttp:
+        def get(self, url, **kw):
+            p = kw.get("params", {})
+            if url.endswith("/recording/"):
+                name = p["query"].split('artist:"')[1].rstrip('"')
+                return {"recordings": [{"title": "Tune", "artist-credit": [{"name": name}], "releases": [{"date": "2018-01-01", "release-group": {}}]}]}
+            return {} if "listenbrainz" in url else {"data": []} if "deezer" in url else {"results": []}
+
+    cfg = _cfg()
+    cfg["resolve"] = {**cfg["resolve"], "year_workers": 4, "year_chain": "fast"}
+    items = [Item(artist=f"Act {n}", title="Tune", kind="track") for n in range(12)]
+    years.verify_years(items, cfg, FakeHttp(), yt=False)
+    assert {(i.year, i.year_check) for i in items} == {(2018, "")}
+    assert len(util.read_json(years.YEAR_CACHE, {})) == 12
+
+
+def test_the_lanes_follow_the_songs_own_year():
+    """A source calling an old song a new release (a re-upload, an unmarked reissue) puts it among the older songs once
+    the year cache knows better; a radio play stays current (it is what is heard now) and is filed in its own year;
+    after the day's years are checked a "filling in" card says its real year, or leaves when it is older than the window."""
+    from discovery.build import relabel_backfill, split_fresh
+
+    today = date(2026, 12, 8)
+    cfg = {"ranking": {"fresh_days": 90}, "backfill": {"years": 5}}
+    reup = Item(artist="A", title="Reupload", kind="track", release_date=date(2026, 11, 1))
+    radio = Item(artist="B", title="Oldie", kind="track", release_date=date(2026, 12, 7), date_kind="sighting")
+    ancient = Item(artist="C", title="Classic", kind="track", stated_year=2026)
+    fresh, older = split_fresh([reup, radio, ancient], cfg, today, {reup.key: 2023, radio.key: 2012, ancient.key: 1981})
+    assert fresh == [radio] and older == [reup] and reup.backfill
+    f1 = Item(artist="D", title="X", kind="track", backfill=True, year=1981, reasons=["filling in from 2024"])
+    f2 = Item(artist="E", title="Y", kind="track", backfill=True, year=2022, reasons=["filling in from 2024"])
+    f3 = Item(artist="F", title="Z", kind="track", backfill=True, year=2026, reasons=["filling in from 2024"])
+    f4 = Item(artist="G", title="W", kind="track", backfill=True, year=1999, year_check="pending", reasons=["filling in from 2024"])
+    out = relabel_backfill([f1, f2, f3, f4], cfg, today)
+    assert out == [f2, f3, f4]
+    assert f2.reasons == ["filling in from 2022"] and not f3.backfill and f3.reasons == [] and f4.reasons == ["filling in from 2024"]
+
+
+def test_recheck_dates_the_published_cards_the_build_had_no_time_for():
+    from discovery import build, carryover, years
+
+    class FakeHttp:
+        def get(self, url, **kw):
+            if url.endswith("/recording/"):
+                return {"recordings": [{"title": "Late", "artist-credit": [{"name": "Act"}], "releases": [{"date": "2016-02-01", "status": "Official", "release-group": {}}]}]}
+            return {} if "listenbrainz" in url else {"data": []} if "deezer" in url else {"results": []}
+
+    cfg = _cfg()
+    cfg["resolve"] = {**cfg["resolve"], "year_chain": "fast"}
+    it = Item(artist="Act", title="Late", kind="track", stated_year=2026, youtube={"videoId": "v1", "year": "2026"}, backfill=True)
+    carryover.remember(cfg, [it], {})
+    row = {**it.to_dict(), "year": 2026, "year_source": "ytmusic-year", "year_check": "pending", "reasons": ["filling in from 2026"]}
+    util.write_json(build.FEED_PATH, {"generated_at": "x", "items": [row, {"id": "other", "year": 2020, "year_check": ""}]})
+    res = build.recheck_years(cfg, None, http=FakeHttp())
+    assert res["changed"] and res["settled"] == 1
+    out = util.read_json(build.FEED_PATH, {})
+    card = out["items"][0]
+    assert (card["year"], card["year_source"], card["year_check"]) == (2016, "musicbrainz-search", "") and card["reasons"] == ["filling in from 2026"]
+    assert out["items"][1] == {"id": "other", "year": 2020, "year_check": ""} and out["generated_at"] == "x"
+    assert years.YEAR_CACHE.exists()
+    assert build.recheck_years(cfg, None, http=FakeHttp())["changed"] is False     # nothing pending: nothing rewritten

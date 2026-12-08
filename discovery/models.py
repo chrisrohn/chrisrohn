@@ -35,6 +35,7 @@ class Item:
     year_source: str | None = None          # "musicbrainz-recording" | "release-date" | "youtube" | "feed-date" | "unknown"
     year_confidence: str | None = None      # "high" | "medium" | "low"
     year_evidence: list[str] = field(default_factory=list)   # every year the catalogues reported, e.g. "MusicBrainz recording: 2009"
+    year_check: str = ""                    # "" | "pending" | "unverified" | "conflict": the site asks before filing (years.py)
     original_year: int | None = None        # set when MusicBrainz knows an earlier release than the feed date (reissue)
     reissue_year: int | None = None         # a remaster / reissue / anniversary edition: the year of that reissue (years.py)
     youtube: dict[str, Any] | None = None

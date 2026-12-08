@@ -20,6 +20,21 @@ asks the catalogues for the earliest date that recording (or its ISRC) was ever 
 Every year found is kept as evidence; the earliest year from the most trusted tier wins. A blog-post or channel
 upload date is never a release date.
 
+Bounds and corroboration (what keeps a card out of the wrong year playlist):
+
+  * never later than the song is known to be out: a card in the feed has been released, so no year after today's,
+    nor after the day it was first heard on the radio or read about (`ceiling`). A song only catalogued under a
+    coming album ("2027") is dated the year it is out ("out before its catalogued release");
+  * MusicBrainz releases count by status: bootlegs, pseudo-releases and cancelled releases never date a song while an
+    official (or promotional) release of it is known;
+  * a year is "high" (✓) only when an identified recording or two independent catalogues say so: the source's own
+    date, the YouTube Music year, the YouTube album and the upload's date all describe the one product in hand, so
+    together they are one witness, never two;
+  * every card carries `year_check`: "pending" (no catalogue has been asked yet), "unverified" (only that product
+    says so, for an older year), "conflict" (a catalogue, a store or the upload itself dates the song earlier than
+    the year chosen, further back than the single-before-the-album window) or "" — the site asks before filing
+    anything but "" (site/src/yearcheck.js).
+
 Reissues (a "2026 Remaster", a "50th Anniversary Edition", a "Super Deluxe" box) arrive dated the day the reissue came
 out, and every store and source date describes that product, not the song. A song whose title, release or YouTube
 album says so is looked up first, under its base title ("Don't Argue", not "Don't Argue (7" Version, 2026
@@ -33,6 +48,8 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 
@@ -46,7 +63,8 @@ CACHE_VERSION = 2
 # under 1, a prefix match let "Song (X Remix)" take the original's year and "Song" a remix's. A remix, live take or
 # other recording of its own is asked again when its entry is older; nothing is moved between year playlists on an
 # older entry (discovery/cleanup.py).
-MATCH_VERSION = 5   # 5: every recording of the song is searched too, not only the identified one (single vs album version)
+MATCH_VERSION = 6   # 6: MusicBrainz bootlegs / pseudo-releases / cancelled releases never date a song beside an official one
+                    # 5: every recording of the song is searched too, not only the identified one (single vs album version)
                     # 3: a MusicBrainz text search alone is cross-checked (Deezer, Discogs, iTunes); ListenBrainz with its token.
                     # 4: a remix or live take dated by its own releases, never its release group's first date; a Discogs
                     #    master counted only when its tracklist holds the track
@@ -60,16 +78,21 @@ DEEZER = "https://api.deezer.com"
 DISCOGS = "https://api.discogs.com/database/search"
 ITUNES = "https://itunes.apple.com/search"
 _EXCLUDE_RG = {"compilation", "live", "dj-mix", "remix", "mixtape/street"}
+# MusicBrainz release statuses: a bootleg or a pseudo-release (a translated tracklist) is never the song's first
+# release while an official or promotional one is known; a cancelled release never came out at all
+_NEVER_STATUS = {"cancelled"}
+_UNOFFICIAL_STATUS = {"bootleg", "pseudo-release"}
 _ISRC_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}(\d{2})\d{5}$")
 
 # evidence tiers: 3 = recording-level catalogue fact, 2 = store/source date, 1 = weak hint
 TRUST = {"musicbrainz": 3, "musicbrainz-search": 3, "musicbrainz-isrc": 3, "discogs": 3,
-         "deezer": 2, "itunes": 2, "anniversary": 2, "release-date": 2, "ytmusic-year": 2, "isrc": 1, "youtube": 1, "ytmusic-date": 1, "feed-date": 0}
+         "deezer": 2, "itunes": 2, "anniversary": 2, "release-date": 2, "ytmusic-year": 2, "pre-release": 2,
+         "isrc": 1, "youtube": 1, "ytmusic-date": 1, "feed-date": 0}
 LABEL = {"musicbrainz": "MusicBrainz recording", "musicbrainz-search": "MusicBrainz search", "musicbrainz-isrc": "MusicBrainz via ISRC",
          "discogs": "Discogs master", "deezer": "Deezer", "itunes": "Apple Music", "release-date": "source release date",
          "ytmusic-year": "YouTube Music release year", "isrc": "ISRC registration year", "youtube": "YouTube album",
          "ytmusic-date": "YouTube Music release date", "feed-date": "blog post date",
-         "anniversary": "anniversary edition"}
+         "anniversary": "anniversary edition", "pre-release": "out before its catalogued release"}
 _UGC = "MUSIC_VIDEO_TYPE_UGC"   # a fan upload: its date says when it was uploaded, never when the song came out
 
 
@@ -131,6 +154,8 @@ _VERSION_GROUP_RE = re.compile(r"\s*[\(\[][^\(\)\[\]]*\b(?:" + _VERSION_WORDS + 
 _VERSION_DASH_RE = re.compile(r"\s+[-–—]\s+[^-–—]*\b(?:" + _VERSION_WORDS + r")\b[^-–—]*$", re.I)
 # dates that describe the product in hand (the reissue), not the song
 _PRODUCT = {"release-date", "ytmusic-year", "youtube", "ytmusic-date", "feed-date", "isrc"}
+# what a card's year check says (feed.json `year_check`; site/src/yearcheck.js asks before filing anything but "")
+PENDING, UNVERIFIED, CONFLICT = "pending", "unverified", "conflict"
 
 
 @dataclass
@@ -231,20 +256,26 @@ def _earliest_from_releases(rec: dict, own: str = "") -> int | None:
     """The earliest release of a recording, compilations and DJ mixes left out — and live albums and remix releases
     too, unless the recording is itself a live take or a remix (`own`): a remix's year is the remix release's."""
     exclude = _EXCLUDE_RG - ({"live"} if own == "live" else {"remix"} if own == "remix" else set())
-    years = []
+    official: list[int] = []
+    unofficial: list[int] = []
     for rel in rec.get("releases") or []:
         rg = rel.get("release-group") or {}
         if {str(x).lower() for x in (rg.get("secondary-types") or [])} & exclude:
             continue
+        status = str(rel.get("status") or "").lower()
+        if status in _NEVER_STATUS:
+            continue
+        bucket = unofficial if status in _UNOFFICIAL_STATUS else official
         # a release group's first date is the group's, not this recording's: a 2023 remix added to a new edition of the
         # 2007 single sits in a group first released in 2007 (Armand Van Helden "I Want Your Soul (Prospa Remix)" came
         # back 2007). A take of its own is dated by its releases alone; the original also by its group's first issue.
-        for d in ((rel.get("date"),) if own else (rel.get("date"), rg.get("first-release-date"))):
+        # A bootleg's group date is the bootleg's own, never more.
+        for d in ((rel.get("date"),) if own or bucket is unofficial else (rel.get("date"), rg.get("first-release-date"))):
             y = year_of(d)
             if y:
-                years.append(y)
-    if years:
-        return min(years)
+                bucket.append(y)
+    if official or unofficial:
+        return min(official or unofficial)          # a bootleg dates a song only when nothing official is known
     return year_of(rec.get("first-release-date"))   # only compilations / undated releases: still a real floor
 
 
@@ -514,10 +545,72 @@ def _ytdate_wanted(it: Item, entry: dict | None) -> bool:
     return row.get("video") != yt["videoId"]
 
 
-def _plausible(ev: list[Evidence]) -> list[Evidence]:
-    """A song in the playlists has come out: a year after this one is an announced album, a typo or another song."""
-    this_year = date.today().year
-    return [e for e in ev if e.year <= this_year]
+def ceiling(it: Item | None = None, today: date | None = None) -> int:
+    """The latest year a card can carry: it is out (it plays), so not after this year, nor after the day it was heard
+    on the radio, read about or uploaded (a sighting date)."""
+    top = (today or date.today()).year
+    if it is not None and it.release_date and it.date_kind != "release":
+        top = min(top, it.release_date.year)
+    return top
+
+
+def _plausible(ev: list[Evidence], top: int | None = None) -> list[Evidence]:
+    """A song in the feed or the playlists has come out: a year after `top` (this year, or the day it was first heard)
+    is an announced album, a typo or another song."""
+    top = top or date.today().year
+    return [e for e in ev if e.year <= top]
+
+
+def _pre_release(raw: list[Evidence], kept: list[Evidence], top: int) -> list[Evidence]:
+    """Every date anyone has is after the song was demonstrably out: a single ahead of the album it is catalogued
+    under. It came out by `top` and nothing knows an earlier release, so `top` it is."""
+    if kept or not any(e.year > top and e.trust >= 2 for e in raw):
+        return kept
+    return [Evidence(top, "pre-release")]
+
+
+def _family(source: str) -> str:
+    """Which witness a source is: the catalogues each count once, and every date of the product in hand (the source's
+    own date, the YouTube Music year, the YouTube album, the upload's date, its ISRC) is one witness together."""
+    return _FAMILY.get(source) or ("product" if source in _PRODUCT else source)
+
+
+def _confidence(best: Evidence, ev: list[Evidence], top: int) -> str:
+    """high: an identified recording (MusicBrainz recording / ISRC, Discogs master) says this year, or two independent
+    witnesses agree on it, or a store dates the single a year or two before the recording-level fact dates its album;
+    medium: one catalogue or store says it, or the product dates the single a year or two before a catalogue dates
+            the album, or (catalogues silent) the product says it is out this year;
+    low: an older year only the product in hand says."""
+    live = [e for e in ev if not e.note]
+    found = {e.source: e.year for e in live}
+    fams = {_family(e.source) for e in live if e.year == best.year and e.trust >= 1}
+    if year_strength(found, best.year) == "strong" or len(fams) >= 2:
+        return "high"
+    if any(_family(e.source) != "product" and e.trust >= 2 for e in live if e.year == best.year):
+        return "medium"
+    # the single before the album: a catalogue knows the song from a year or two after the date the source or YouTube
+    # Music gives the release in hand (the album it went on to), and nothing knows it from earlier
+    if best.trust >= 2 and any(_family(e.source) != "product" and e.trust >= 3 and 0 < e.year - best.year <= EARLIER_RELEASE_YEARS for e in live):
+        return "medium"
+    if best.source in ("pre-release", "anniversary"):
+        return "medium"
+    return "medium" if best.year >= top and best.trust >= 1 else "low"
+
+
+def _conflict(best: Evidence, ev: list[Evidence]) -> bool:
+    """Something credible dates the song earlier than the year chosen, past what the rules can settle on their own:
+    a catalogue or store with an earlier year (it was left out as further back than the single-before-the-album
+    window, or as a lower tier), or the upload itself dated two years or more before it (the catalogues missed the
+    first release, or matched another song of that name)."""
+    for e in ev:
+        if e.note or e.year >= best.year:
+            continue
+        fam = _family(e.source)
+        if fam != "product" and e.trust >= 2:
+            return True
+        if fam == "product" and e.source not in ("isrc", "feed-date") and e.year <= best.year - 2:
+            return True
+    return False
 
 
 def _earliest_release(best: Evidence, ev: list[Evidence]) -> Evidence:
@@ -527,42 +620,47 @@ def _earliest_release(best: Evidence, ev: list[Evidence]) -> Evidence:
     return min(earlier, key=lambda e: (e.year, -e.trust)) if earlier else best
 
 
-def decide(found: dict[str, int], it: Item) -> tuple[int | None, str, str, list[Evidence]]:
-    """Pick the year: earliest year from the most trusted tier that has any evidence, pulled back to an earlier single
-    (_earliest_release); never a year still to come (a reissue: see _decide_reissue)."""
-    ev = _plausible(_evidence(found, it))
+def assess(found: dict[str, int], it: Item, today: date | None = None) -> tuple[int | None, str, str, list[Evidence], str]:
+    """decide() plus the card's year check ("", UNVERIFIED or CONFLICT; PENDING is verify_years' to say)."""
+    top = ceiling(it, today)
+    raw = _evidence(found, it)
+    ev = _pre_release(raw, _plausible(raw, top), top)
     ri = reissue_info(it)
     if ri.strength == "strong":
-        return _decide_reissue(ev, ri)
+        year, source, conf, shown = _decide_reissue(ev, ri, top)
+        kept = [e for e in shown if not e.note]
+        best = next((e for e in kept if e.year == year and e.source == source), None)
+        check = "" if best is None else CONFLICT if _conflict(best, kept) else ""
+        return year, source, ("low" if check else conf), shown, check
     if not ev:
-        return None, "unknown", "low", []
-    top = max(e.trust for e in ev)
-    tier = [e for e in ev if e.trust == top]
-    best = min(tier, key=lambda e: e.year)
+        return None, "unknown", "low", [], ""
+    top_trust = max(e.trust for e in ev)
+    best = min((e for e in ev if e.trust == top_trust), key=lambda e: e.year)
     if ri.strength == "weak":
         # a deluxe / expanded edition: a catalogue or store that knows the song from earlier is the original;
         # nothing earlier and the edition's year stands (a bonus track is new with it)
         older = [e for e in ev if e.trust >= 2 and e.year < best.year]
         if older:
             best = min(older, key=lambda e: (e.year, -e.trust))
-            top = best.trust
     else:
         best = _earliest_release(best, ev)
-    agree = sum(1 for e in ev if abs(e.year - best.year) <= 1)
-    if top >= 3:
-        conf = "high"
-    elif top == 2:
-        conf = "high" if agree >= 2 else "medium"
-    else:
-        conf = "low"
-    return best.year, best.source, conf, sorted(ev, key=lambda e: (-e.trust, e.year))
+    conf = _confidence(best, ev, top)
+    check = CONFLICT if _conflict(best, ev) else UNVERIFIED if conf == "low" else ""
+    return best.year, best.source, ("low" if check else conf), sorted(ev, key=lambda e: (-e.trust, e.year)), check
 
 
-def _decide_reissue(ev: list[Evidence], ri: Reissue) -> tuple[int | None, str, str, list[Evidence]]:
+def decide(found: dict[str, int], it: Item, today: date | None = None) -> tuple[int | None, str, str, list[Evidence]]:
+    """Pick the year: earliest year from the most trusted tier that has any evidence, pulled back to an earlier single
+    (_earliest_release); never a year after the song was out (ceiling; a reissue: see _decide_reissue)."""
+    return assess(found, it, today)[:4]
+
+
+def _decide_reissue(ev: list[Evidence], ri: Reissue, top: int | None = None) -> tuple[int | None, str, str, list[Evidence]]:
     """A remaster / reissue / anniversary edition: every year at or after the reissue describes the reissue, so it is
     shown (noted "reissue") but never filed under. An anniversary edition dates itself. Of what is left, the earliest
     year of the most trusted tier wins; nothing left → None ("reissue"): the site asks instead of guessing."""
-    ev = _plausible(ev)
+    top = top or date.today().year
+    ev = _plausible(ev, top)
     issued, cut = _reissue_cut(ev, ri)
     kept = [e for e in ev if cut is None or e.year < cut]
     dropped = [Evidence(e.year, e.source, "reissue") for e in ev if cut is not None and e.year >= cut]
@@ -571,11 +669,9 @@ def _decide_reissue(ev: list[Evidence], ri: Reissue) -> tuple[int | None, str, s
     shown = sorted(kept, key=lambda e: (-e.trust, e.year)) + sorted(dropped, key=lambda e: (-e.trust, e.year))
     if not kept:
         return None, "reissue", "low", shown
-    top = max(e.trust for e in kept)
-    best = _earliest_release(min((e for e in kept if e.trust == top), key=lambda e: e.year), kept)
-    agree = sum(1 for e in kept if abs(e.year - best.year) <= 1)
-    conf = "high" if top >= 3 or (top == 2 and agree >= 2) else "medium" if top == 2 else "low"
-    return best.year, best.source, conf, shown
+    top_trust = max(e.trust for e in kept)
+    best = _earliest_release(min((e for e in kept if e.trust == top_trust), key=lambda e: e.year), kept)
+    return best.year, best.source, _confidence(best, kept, top), shown
 
 
 def _evidence(found: dict[str, int], it: Item) -> list[Evidence]:
@@ -608,17 +704,108 @@ def _save_cache(cache: dict, cfg: dict) -> None:
     write_json(YEAR_CACHE, prune_cache(cache, date.today(), keep_days), compact=True)
 
 
-def verify_years(items: list[Item], cfg: dict, http, deadline: Deadline | None = None, yt=None) -> None:
-    """Give every item its year (see the module docstring). `yt` is the YouTube Music client for the release-date
-    fallback; when None it is opened on first need (and skipped when ytmusicapi is not installed)."""
+def _lookup_title(it: Item, ri: Reissue) -> str:
+    """What the catalogues are asked for: the base title of a reissue, with the remix suffix, never "feat."."""
+    title = base_title(it.title) if ri.strength else it.title
+    return format_title(title, None, it.remixer, it.remix_kind)
+
+
+def lookup_priority(it: Item, entry: dict | None, ri: Reissue) -> int | None:
+    """Whether this card's recording needs a catalogue lookup, and how urgently (lower first); None: the cache answers.
+
+    0  a reissue not yet looked up as one (its own dates are known to be wrong)
+    1  never looked up: the card's year rests on the source and YouTube alone (year_check "pending")
+    2  a remix or live take matched under older rules (it may carry the original's year)
+    3  looked up under older rules: still usable, refreshed as time allows"""
+    if it.kind != "track":
+        return None
+    if entry is None or entry.get("v") != CACHE_VERSION:
+        return 0 if ri.strength == "strong" else 1
+    if ri.strength and not entry.get("reissue"):
+        return 0
+    if entry.get("m") != MATCH_VERSION:
+        return 2 if (it.remixer or _own_recording(_lookup_title(it, ri))) else 3
+    return None
+
+
+def run_lookups(jobs: list[tuple[str, str, str, bool]], cfg: dict, http, deadline: Deadline, cache: dict, on_done=None) -> tuple[int, int]:
+    """Look up (key, artist, title, reissue) jobs a few at a time: each catalogue keeps its own pace (Http throttles
+    every host on its own), so while one lookup waits on MusicBrainz' one request a second another is asking Deezer,
+    Discogs or Apple. A job is only started before the deadline; results land in `cache` as they finish. Returns
+    (looked up, left for later)."""
+    rcfg = cfg.get("resolve") or {}
+    workers = max(1, int(rcfg.get("year_workers", 4) or 1))
+    lock = threading.Lock()
+    done = [0]
+    skipped = [0]
+
+    def one(job):
+        key, artist, title, reissue = job
+        if deadline.expired:
+            with lock:
+                skipped[0] += 1
+            return
+        entry = lookup_track(http, artist, title, cfg, reissue=reissue)
+        with lock:
+            cache[key] = entry
+            done[0] += 1
+            if on_done:
+                on_done(done[0])
+
+    if workers == 1 or len(jobs) <= 1:
+        for job in jobs:
+            one(job)
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="years") as pool:
+            for f in [pool.submit(one, job) for job in jobs]:
+                f.result()
+    return done[0], skipped[0]
+
+
+def prewarm(items: list[Item], cfg: dict, http, deadline: Deadline) -> threading.Thread | None:
+    """Start looking up the candidates' years in the background while the build resolves their YouTube matches (the
+    two never wait on each other: different hosts), so the day's cards find their years already in the cache when
+    verify_years runs. The most urgent first (lookup_priority), up to `resolve.year_prewarm` lookups, until
+    `deadline`. The caller joins the thread before verify_years reads the cache."""
+    cap = int((cfg.get("resolve") or {}).get("year_prewarm", 400) or 0)
+    if cap <= 0 or deadline.expired:
+        return None
+    cache = _load_cache()
+    wanted: dict[str, tuple[tuple, Item]] = {}
+    for n, it in enumerate(items):
+        ri = reissue_info(it)
+        pri = lookup_priority(it, cache.get(it.key), ri)
+        if pri is not None and pri <= 2 and it.key not in wanted:
+            wanted[it.key] = ((pri, n), it)       # the caller's order is the build's: the likeliest cards first
+    jobs = [(it.key, it.artist, _lookup_title(it, reissue_info(it)), bool(reissue_info(it).strength))
+            for _r, it in sorted(wanted.values(), key=lambda w: w[0])[:cap]]
+    if not jobs:
+        return None
+
+    def work():
+        try:
+            looked, left = run_lookups(jobs, cfg, http, deadline, cache,
+                                       on_done=lambda n: _save_cache(cache, cfg) if n % FLUSH_EVERY == 0 else None)
+            _save_cache(cache, cfg)
+            log.info("years: %d candidates looked up while YouTube resolved (%d left for after)", looked, left)
+        except Exception as exc:  # noqa: BLE001 - a failed warm-up only leaves the work to verify_years
+            log.warning("years: background lookups stopped: %s", exc)
+
+    t = threading.Thread(target=work, name="years-prewarm", daemon=True)
+    t.start()
+    return t
+
+
+def verify_years(items: list[Item], cfg: dict, http, deadline: Deadline | None = None, yt=None) -> dict:
+    """Give every item its year and its year check (see the module docstring). `yt` is the YouTube Music client for the
+    release-date fallback; when None it is opened on first need (and skipped when ytmusicapi is not installed).
+    Returns the run's counts (looked up, left for later, cards pending / unverified / in conflict)."""
     rcfg = cfg.get("resolve") or {}
     budget = int(rcfg.get("max_year_lookups_per_run", 500))
     yt_budget = int(rcfg.get("max_ytmusic_date_lookups_per_run", 200) or 0) if rcfg.get("youtube_music", True) else 0
     deadline = deadline or Deadline(None)
     cache = _load_cache()
     today_s = date.today().isoformat()
-    looked = 0
-    skipped_deadline = 0
     yt_looked = yt_found = 0
     yt_client = [yt]
 
@@ -631,40 +818,34 @@ def verify_years(items: list[Item], cfg: dict, http, deadline: Deadline | None =
                 log.warning("ytmusicapi not installed; no YouTube Music release dates for the undated tracks")
                 yt_client[0] = False
         return yt_client[0] or None
-    # reissues first (their own dates are known to be wrong), then undated tracks (they'd otherwise have nothing),
-    # then by score; the cache carries the rest to later runs
+
+    # what needs asking, most urgent first and by score within each; one lookup per recording
     infos = {id(i): reissue_info(i) for i in items}
-    rank = lambda i: 0 if infos[id(i)].strength == "strong" else 1 if (infos[id(i)].strength or i.release_date is None or i.date_kind != "release") else 2  # noqa: E731
-    order = sorted(items, key=lambda i: (rank(i), -i.score))
-    reissues = 0
-    for it in order:
+    wanted: dict[str, tuple[tuple, Item]] = {}
+    for it in items:
+        pri = lookup_priority(it, cache.get(it.key), infos[id(it)])
+        # undated cards before dated ones (they have nothing else), then by score
+        rank = (pri, 0 if (it.release_date is None or it.date_kind != "release") and not it.stated_year else 1, -it.score)
+        if pri is not None and (it.key not in wanted or rank < wanted[it.key][0]):
+            wanted[it.key] = (rank, it)
+    order = sorted(wanted.values(), key=lambda w: w[0])
+    jobs = [(it.key, it.artist, _lookup_title(it, infos[id(it)]), bool(infos[id(it)].strength)) for _r, it in order[:budget]]
+    over_budget = max(0, len(order) - budget)
+    reissues = sum(1 for j in jobs if j[3])
+    looked, skipped_deadline = run_lookups(jobs, cfg, http, deadline, cache,
+                                           on_done=lambda n: _save_cache(cache, cfg) if n % FLUSH_EVERY == 0 else None)
+    counts = {"looked": looked, "left": skipped_deadline + over_budget, PENDING: 0, UNVERIFIED: 0, CONFLICT: 0}
+    for it in items:
         ri = infos[id(it)]
-        title = base_title(it.title) if ri.strength else it.title
-        lookup_title = format_title(title, None, it.remixer, it.remix_kind)   # base title + remix suffix, never "feat."
         entry = cache.get(it.key)
-        # a reissue looked up before this knew about reissues (under the remaster's title, part of the chain) is asked again
-        stale = entry is not None and bool(ri.strength) and not entry.get("reissue")
-        # a remix (or live take) matched under the old prefix rule may carry the original's year: asked again
-        stale = stale or (entry is not None and entry.get("m") != MATCH_VERSION and (bool(it.remixer) or bool(_own_recording(lookup_title))))
-        if (entry is None or entry.get("v") != CACHE_VERSION or stale) and it.kind == "track" and looked < budget:
-            if deadline.expired:
-                skipped_deadline += 1
-            else:
-                looked += 1
-                reissues += bool(ri.strength)
-                entry = lookup_track(http, it.artist, lookup_title, cfg, reissue=bool(ri.strength))
-                cache[it.key] = entry
-                if looked % FLUSH_EVERY == 0:
-                    _save_cache(cache, cfg)
         if entry is not None:
             entry["seen"] = today_s
-        found = (entry or {}).get("found") or {}
-        if entry and entry.get("v") != CACHE_VERSION:   # legacy entry shape: {"mb":..,"dz":..,"it":..}
-            found = {k: v for k, v in (("musicbrainz-search", entry.get("mb")), ("deezer", entry.get("dz")), ("itunes", entry.get("it"))) if v}
+        current = entry is not None and entry.get("v") == CACHE_VERSION
+        found = (entry or {}).get("found") or {} if current else {}
         # still unsure after the catalogues (this run's lookup or the cached one): the date YouTube Music states for the
         # upload is the last option, asked for once per video and kept with the entry
         # (never for a reissue: YouTube Music dates the reissue)
-        if (entry is not None and entry.get("v") == CACHE_VERSION and it.kind == "track" and ri.strength != "strong" and unsure(found, it)
+        if (current and it.kind == "track" and ri.strength != "strong" and unsure(found, it)
                 and _ytdate_wanted(it, entry) and yt_looked < yt_budget and not deadline.expired and client() is not None):
             yt_looked += 1
             d = ytmusic_release_date(client(), it.youtube["videoId"])
@@ -675,13 +856,20 @@ def verify_years(items: list[Item], cfg: dict, http, deadline: Deadline | None =
         if ytdate.get("video") and ytdate.get("video") == (it.youtube or {}).get("videoId") and year_of(ytdate.get("date")):
             found = {**found, "ytmusic-date": year_of(ytdate["date"])}
             yt_found += 1
-        year, source, conf, ev = decide(found, it)
+        year, source, conf, ev, check = assess(found, it)
+        if not current and it.kind == "track":
+            # no catalogue has been asked about this recording yet: whatever the source and YouTube say is a hint the
+            # site checks before filing, never a verified year
+            check = PENDING
+            conf = "low"
+            if year is None:
+                source = "pending"
         # Discogs' API terms: "Data provided by Discogs", linked to its page, wherever a Discogs year is shown
         if (entry or {}).get("discogs_url") and any(e.source == "discogs" for e in ev):
             it.links["Data provided by Discogs"] = entry["discogs_url"]
-        if entry is None and year is None and it.kind == "track":
-            source = "pending"          # not looked up yet (budget or deadline): the site says so instead of "unknown"
-        it.year, it.year_source, it.year_confidence = year, source, conf
+        it.year, it.year_source, it.year_confidence, it.year_check = year, source, conf, check
+        if check:
+            counts[check] += 1
         it.year_evidence = [f"{LABEL.get(e.source, e.source)}: {e.year}" + (f" ({e.note})" if e.note else "") for e in ev]
         it.original_year = it.reissue_year = None
         stated = it.release_date.year if (it.release_date and it.date_kind == "release") else None
@@ -697,11 +885,29 @@ def verify_years(items: list[Item], cfg: dict, http, deadline: Deadline | None =
         elif year and (yt := year_of((it.youtube or {}).get("year"))) and yt < year - 1:
             it.original_year = yt
     _save_cache(cache, cfg)
-    if skipped_deadline:
-        log.warning("years: time budget reached; %d recordings left for the next run", skipped_deadline)
+    if counts["left"]:
+        log.warning("years: %d recordings left for the next run (time or lookup budget reached)", counts["left"])
     log.info("years: %d reissues looked up under their original title", reissues)
     log.info("years: %d recordings looked up this run (%d cached); %d asked YouTube Music for the upload's release date, %d dated by it",
              looked, len(cache), yt_looked, yt_found)
+    log.info("years: of %d cards, %d not checked yet, %d dated by the upload alone, %d with sources that disagree — the site asks before filing those",
+             len(items), counts[PENDING], counts[UNVERIFIED], counts[CONFLICT])
+    return counts
+
+
+def known_years(items: list[Item]) -> dict[str, int]:
+    """The years the cache has already checked for these items (no requests): key → year, for every item whose entry
+    is current and settles it (no year check left). build.split_fresh sorts the day's lanes by them."""
+    cache = _load_cache()
+    out: dict[str, int] = {}
+    for it in items:
+        entry = cache.get(it.key)
+        if not entry or entry.get("v") != CACHE_VERSION or not entry.get("found"):
+            continue
+        year, _source, _conf, _ev, check = assess(entry["found"], it)
+        if year and not check:
+            out[it.key] = year
+    return out
 
 
 def decide_found(found: dict[str, int], ri: Reissue | None = None) -> tuple[int | None, str | None]:
