@@ -14,6 +14,7 @@ import { $, $$, esc, relTime, toast, toastBusy } from "./dom.js";
 import { schedulePush } from "./sync.js";
 import { isOwner } from "./auth.js";
 import { yt, titleFor, knownYear, playlistItemsFor, removePlaylistItem, addToPlaylist, videoDetails } from "./youtube.js";
+import { fileYear } from "./years.js";
 import { editionOf, songKey, kindsOf, KIND, KIND_LONG, KIND_ORDER, EDITION_NAME, FORM_NAME } from "./editions.js";
 import { stopPlayer, playerActive } from "./player.js";
 import { auditRows, auditYear, auditAll, auditDrop, auditCost, renderAudit, findReplacements, creditOf, region, WHY } from "./audit.js";
@@ -148,8 +149,9 @@ export function rowsOf(d) {
  * mix), the remix's (live take's…) own release for a take of its own — never the original's year for a remix.
  * @param {Dupe} d @param {Row} r @returns {{ year: string, strength: string, current: boolean, source: string } | null} */
 export function verifiedFor(d, r) {
-  if (r.variation && r.variation !== "original") { const v = d.variation_years && d.variation_years[r.variation]; return v ? { year: String(v.year), strength: v.strength, current: v.current, source: "its own release" } : null; }
-  return d.verified_year ? { year: String(d.verified_year), strength: d.verified_strength || "weak", current: !!d.verified_current, source: d.verified_source || "" } : null;
+  if (r.variation && r.variation !== "original") { const v = d.variation_years && d.variation_years[r.variation]; return v ? { year: String(fileYear(v.year)), strength: v.strength, current: v.current, source: "its own release" } : null; }
+  // the playlist the verified year files into: a 1975 release belongs in 1979, which holds everything from then and before
+  return d.verified_year ? { year: String(fileYear(d.verified_year)), strength: d.verified_strength || "weak", current: !!d.verified_current, source: d.verified_source || "" } : null;
 }
 /** A verdict good enough to move a song unattended: strong, and found under the current matching rules. @param {ReturnType<typeof verifiedFor>} v */
 export const trusted = v => !!v && v.strength === "strong" && v.current;
@@ -260,7 +262,7 @@ function rowHtml(r, d) {
 function itemHtml(d, v) {
   const rows = v.rows; const years = [...new Set(rows.map(r => r.year))]; const copies = rows.reduce((n, r) => n + r.copies, 0);
   const mis = misfiled(d, rows); const looked = rows.every(r => state.videoInfo[r.videoId]);
-  const target = d.verified_year ? String(d.verified_year) : "";
+  const target = d.verified_year ? String(fileYear(d.verified_year)) : "";
   const canMove = mis && target && moveYears().includes(target);
   return `<div class="dupe ${d.live ? "live" : ""} ${v.dismissed ? "dismissed" : ""}" data-key="${esc(d.key)}">
       <div class="dupe-song">
@@ -434,7 +436,7 @@ export async function readingOf(pid, year) {
 export async function moveRow(d, r, year) {
   const target = knownYear(year) || state.playlists[year]; if (!target) throw new Error(`no playlist id for ${year}`);
   const present = await itemsIn(target, r.videoId, { why: `Cleanup: verify “${titleFor(year)}” does not already hold this upload before moving it there`, detail: who(d, r) });
-  if (!present.length) noteItems(target, r.videoId, [await addToPlaylist(target, r.videoId, { why: `Cleanup: move this copy to “${titleFor(year)}”${d.verified_year && String(d.verified_year) === year ? " (the year the catalogues verified)" : ""}`, detail: who(d, r) })]);
+  if (!present.length) noteItems(target, r.videoId, [await addToPlaylist(target, r.videoId, { why: `Cleanup: move this copy to “${titleFor(year)}”${d.verified_year && String(fileYear(d.verified_year)) === year ? " (the year the catalogues verified)" : ""}`, detail: who(d, r) })]);
   const n = await removeRow(d, r, false, `Cleanup: take the copy out of “${titleFor(r.year)}” after moving it to “${titleFor(year)}”`);
   if (d.live) d.entries.push({ year, playlistId: target, videoId: r.videoId, position: -1, title: r.title, edition: r.edition, label: r.label, album: r.album, duration: r.duration, videoType: r.videoType, itemIds: [] });
   else mark(`${d.key}|${target}|${r.videoId}|in|${year}`);
@@ -504,7 +506,7 @@ async function onClick(e) {
       break;
     }
     case "moveall": {
-      const rows = rowsOf(d).filter(r => r.variation === "original"); const year = String(d.verified_year || ""); const units = moveAllCost(rows);   // a remix keeps its own year
+      const rows = rowsOf(d).filter(r => r.variation === "original"); const year = d.verified_year ? String(fileYear(d.verified_year)) : ""; const units = moveAllCost(rows);   // a remix keeps its own year
       if (!affordable(units)) return;
       if (!confirm(`Move every copy of “${d.artist} - ${d.title}” to ${titleFor(year)} — ${new Set(rows.map(r => r.videoId)).size} upload${new Set(rows.map(r => r.videoId)).size === 1 ? "" : "s"} added there (unless already in), ${rows.length} cop${rows.length === 1 ? "y" : "ies"} taken out of ${[...new Set(rows.map(r => titleFor(r.year)))].join(", ")}? (≈${units} quota units)`)) return;
       await busy(btn, async () => {
@@ -526,7 +528,7 @@ async function onChange(e) {
   const d = itemFor(sel); const r = d && rowFor(sel, d); if (!d || !r) { sel.value = ""; return; }
   const units = READ + WRITE + READ + WRITE * r.copies;
   if (!affordable(units)) { sel.value = ""; return; }
-  if (!confirm(`Move “${who(d, r)}” from ${titleFor(r.year)} to ${titleFor(year)}?${d.verified_year && String(d.verified_year) === year ? " (the year the catalogues verified)" : d.verified_year ? ` The catalogues say ${d.verified_year}.` : ""} (≈${units} quota units: one add, ${r.copies} removal${r.copies === 1 ? "" : "s"})`)) { sel.value = ""; return; }
+  if (!confirm(`Move “${who(d, r)}” from ${titleFor(r.year)} to ${titleFor(year)}?${d.verified_year && String(fileYear(d.verified_year)) === year ? " (the year the catalogues verified)" : d.verified_year ? ` The catalogues say ${d.verified_year}${fileYear(d.verified_year) !== d.verified_year ? `, filed in ${fileYear(d.verified_year)}` : ""}.` : ""} (≈${units} quota units: one add, ${r.copies} removal${r.copies === 1 ? "" : "s"})`)) { sel.value = ""; return; }
   sel.disabled = true;
   try { await moveRow(d, r, year); toast(`Moved to ${year} · ${who(d, r)}`); refreshItem(d); }
   catch (err) { sel.disabled = false; sel.value = ""; toast("Could not move: " + /** @type {Error} */ (err).message, true); }

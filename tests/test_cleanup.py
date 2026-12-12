@@ -393,6 +393,23 @@ def test_a_later_year_than_filed_takes_two_catalogues(box):
     assert [p["cat"] for p in report["plan"]] == ["moves"]                                         # unless allowed in config
 
 
+def test_anything_released_before_the_first_year_files_into_it(box):
+    """1979 holds everything from 1979 and before: a 1977 song filed in 1985 moves to 1979, one already there stays."""
+    cfg = _cfg(); cfg["youtube_music"]["playlists"] = {"1979": "PL79", "1985": "PL85"}
+    assert cfg["youtube_music"]["first_year"] == 1979 and util.filing_year(1977) == 1979 and util.filing_year("2001") == 2001
+    pl = {"PL79": [row("s2", "o1", "Oxygene Part IV", "Jean-Michel Jarre - Topic", added="2015-01-01T00:00:00Z")],
+          "PL85": [row("s1", "m1", "Magic Fly", "Space - Topic", added="2015-01-01T00:00:00Z")]}
+    f = {"m1": facts("Magic Fly", "Space - Topic"), "o1": facts("Oxygene Part IV", "Jean-Michel Jarre - Topic")}
+    write_json(Y.YEAR_CACHE, {item_key("Space", "Magic Fly"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 1977, "discogs": 1977}},
+                              item_key("Jean-Michel Jarre", "Oxygene Part IV"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 1976, "discogs": 1976}}})
+    report = cleanup.run(cfg, yt=FakeYT(pl, f), plan_only=True)
+    assert report["review"] == []
+    assert [(p["cat"], p["title"]) for p in report["plan"]] == [("moves", "Magic Fly")]
+    move = report["plan"][0]
+    assert move["keep"]["year"] == "1979" and [(o["op"], o["year"]) for o in move["ops"]] == [("insert", "1979"), ("delete", "1985")]
+    assert any("released 1977" in w for w in move["why"])
+
+
 def test_a_compilation_copy_is_not_the_original_issue():
     album = cleanup.Copy("1982", "P", "a", None, 0, "Yaz", "Don't Go", album="Upstairs at Eric's", vtype=TOPIC)
     best_of = cleanup.Copy("1982", "P", "b", None, 1, "Yaz", 'Don\'t Go ("Best Of")', album="The Best of Yazoo", vtype=TOPIC)
@@ -422,7 +439,7 @@ def test_a_question_answered_with_keep_as_is_is_not_asked_again(box):
                               item_key("Twin Shadow", "Shooting Holes"): {"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2021}}})
     report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True)
     asked = {r["title"]: r for r in report["review"]}
-    assert asked["Magic Fly"]["issue"] == "no-playlist" and asked["Magic Fly"]["year"] == 1977
+    assert asked["Magic Fly"]["issue"] == "no-playlist" and asked["Magic Fly"]["year"] == 1979   # 1977 files into 1979
     write_json(cleanup.RATINGS_PATH, {"cleanup": {"holds": [f"{asked['Magic Fly']['key']}|keep"]}})
     report = cleanup.run(_cfg(), yt=FakeYT(pl, f), plan_only=True, force=True)
     assert "Magic Fly" not in {r["title"] for r in report["review"]} and not report["plan"]

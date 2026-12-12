@@ -16,11 +16,20 @@ export const yearGuess = it => {
 };
 /** @param {FeedItem} it */
 export const yearOf = it => yearGuess(it) ?? new Date().getFullYear();
+/** The earliest year playlist (`youtube_music.first_year`): it holds everything released then or before. */
+export const firstYear = () => { const ys = (state._years || []).map(Number).filter(Number.isFinite); return ys.length ? Math.min(...ys) : 1979; };
+/** The year playlist a release year files into: the year itself, or the earliest playlist for anything older (1975 → 1979).
+ * @template {number | string | null | undefined} T @param {T} y @returns {T extends null | undefined ? null : number} */
+export const fileYear = y => { const n = parseInt(String(y ?? ""), 10); return /** @type {any} */ (Number.isFinite(n) ? Math.max(n, firstYear()) : null); };
+/** A year playlist's name in a select: the earliest one says it also holds the years before it. @param {number | string} y */
+export const yearLabel = y => Number(y) === firstYear() ? `${y} & earlier` : String(y);
 /** @param {HTMLSelectElement} ysel @param {FeedItem} it */
 export function fillYearSelect(ysel, it) {
   const g = yearGuess(it);
-  ysel.innerHTML = (g == null ? `<option value="">year?</option>` : "") + state._years.map(y => `<option value="${y}">${y}</option>`).join("");
-  ysel.value = g == null ? "" : String(g); ysel.classList.toggle("unknown", g == null);
+  ysel.innerHTML = (g == null ? `<option value="">year?</option>` : "") + state._years.map(y => `<option value="${y}">${yearLabel(y)}</option>`).join("");
+  // a release older than the earliest playlist files into it: a 1975 track's select reads "1979 & earlier"
+  ysel.value = g == null ? "" : String(fileYear(g)); ysel.classList.toggle("unknown", g == null);
+  if (g != null && fileYear(g) !== g) ysel.title = `released ${g}: filed in ${fileYear(g)}, which holds everything from ${fileYear(g)} and before`;
 }
 /** @type {Record<string, string>} */
 export const YEAR_SOURCE = { musicbrainz: "verified: MusicBrainz's earliest release of this exact recording (identified via ListenBrainz)", "musicbrainz-search": "verified: earliest MusicBrainz release matching artist + title", "musicbrainz-isrc": "verified: earliest MusicBrainz release sharing this track's ISRC", discogs: "verified: Discogs master (original issue) year", deezer: "earliest release on Deezer", itunes: "earliest release on Apple Music", "release-date": "the release date the source itself stated", "ytmusic-year": "the release year YouTube Music states on the artist page", isrc: "from the ISRC registration year only", youtube: "from the YouTube album only", "ytmusic-date": "from the release date YouTube Music states for this upload only — the catalogues have no date", "feed-date": "from the blog post date only — check it", reissue: "a remaster / reissue: its own date is the reissue's, and no catalogue knows the original yet — find year asks MusicBrainz, or pick the original year yourself", anniversary: "the anniversary edition's year minus its anniversary (a catalogue date replaces it when one is found)", unknown: "no release date found anywhere — find year asks MusicBrainz, or pick the year yourself", pending: "not looked up yet — the next build will; Keep asks for the year meanwhile" };

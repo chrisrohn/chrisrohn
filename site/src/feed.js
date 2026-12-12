@@ -8,6 +8,7 @@ import { refreshRecent } from "./youtube.js";
 import { render, deckOn, focusCard } from "./render.js";
 import { scoreOf, invalidateRank } from "./rank.js";
 import { loadVideos, reconcileVideos, videoItems } from "./videos.js";
+import { fileYear, yearLabel } from "./years.js";
 import { showBuildStatus } from "./buildstatus.js";
 
 /** @typedef {import("./types").FeedItem} FeedItem */
@@ -107,7 +108,7 @@ export function fillCatalogYears() {
   const h = cat.history;
   const hist = h ? ` · history: ${h.tracks} tracks${h.walked_back_to ? `, plays read back to ${h.complete ? "the start" : h.walked_back_to}` : ""}` : "";
   sel.innerHTML = `<option value="">all years · ${cat.count} candidates${cat.playable && cat.playable > cat.count ? ` of ${cat.playable}` : ""}${cat.pending ? ` · ${cat.pending} more being dated` : ""}${hist}</option>` + (cat.undated ? `<option value="?">year unknown · ${cat.undated}</option>` : "") +
-    years.map(([y, v]) => `<option value="${y}"${v.candidates ? "" : " disabled"}>${y} · ${v.playlist} in playlist · ${v.candidates} here</option>`).join("");
+    years.map(([y, v]) => `<option value="${y}"${v.candidates ? "" : " disabled"}>${yearLabel(y)} · ${v.playlist} in playlist · ${v.candidates} here</option>`).join("");
   sel.value = state.filters.catYear || "";
   if (sel.value !== (state.filters.catYear || "")) { state.filters.catYear = ""; sel.value = ""; }
 }
@@ -349,7 +350,7 @@ function listFor(view) {
       if (hiddenBy(i)) return false;
       if (terms.length && !matches(i, terms)) return false;
       if (off.size && !(i.sources || []).some(s => !off.has(s))) return false;
-      if (y === "?" ? i.year != null : (y && String(i.year) !== y)) return false;
+      if (y === "?" ? i.year != null : (y && String(fileYear(i.year)) !== y)) return false;   // "1979" holds 1979 and before
       return true;
     });
     /** @type {Record<string, (a: FeedItem, b: FeedItem) => number>} */

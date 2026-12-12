@@ -15,7 +15,7 @@ station:
 youtube_music:
   region: US                  # the country the playlists are listened to in: availability and search are judged there
   playlist_title_pattern: "{year} | Indie Discotheque"
-  first_year: 1979
+  first_year: 1979            # the earliest year playlist: anything released before it is filed there too
   # The channel that OWNS the year playlists (they're collaborative; @indiedisco owns them, chrisrohn's personal
   # channel UCv8zZnVxdrPDhcF_4-eUDCA is a collaborator). The build lists this channel's public playlists.
   channel_id: "UCLyRuumpAkAqDKe3nmFZljw"   # https://music.youtube.com/@indiedisco
