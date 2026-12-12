@@ -46,7 +46,7 @@ from .rotation import Rotation
 from .score import dedupe, diversify, score_items
 from .sources import run_sources
 from .unavailable import build_report as unavailable_report
-from .util import DATA_DIR, SITE_DATA_DIR, Deadline, Http, backfill_years, log, read_json, safe_url, utcnow, write_json
+from .util import DATA_DIR, SITE_DATA_DIR, Deadline, Http, backfill_years, first_year, log, read_json, safe_url, utcnow, write_json
 from .years import annotate_duplicate_years, verify_years
 
 FEED_PATH = SITE_DATA_DIR / "feed.json"
@@ -586,7 +586,7 @@ def _feed_health(profile: dict | None = None) -> dict:
 
 def _year_range(cfg: dict) -> list[int]:
     ycfg = cfg.get("youtube_music") or {}
-    lo = int(ycfg.get("first_year", 1979))
+    lo = first_year(cfg)        # the earliest year playlist, which also holds everything older
     # a pinned year ahead of the calendar (next year's playlist made in December) is offered as soon as it exists
     pinned = [int(y) for y in (ycfg.get("playlists") or {}) if str(y).isdigit()]
     hi = max([date.today().year, int(ycfg.get("last_year", date.today().year)), *pinned])

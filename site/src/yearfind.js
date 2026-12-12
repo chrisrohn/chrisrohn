@@ -6,6 +6,7 @@
  * one-request-a-second pace MusicBrainz asks for. The answer goes into the card's year select, with the evidence in
  * the badge's tooltip, and Keep files it there. Nothing is written anywhere until the thumb. */
 import { $, esc, toast } from "./dom.js";
+import { fileYear } from "./years.js";
 
 /** @typedef {import("./types").FeedItem} FeedItem */
 
@@ -67,10 +68,10 @@ export function addYearFinder(el, it) {
       const sel = $(".year", el); const badge = $(".yearbadge", el);
       if (!years.length) { b.textContent = "no match"; toast(`MusicBrainz has no dated release for ${it.artist} – ${it.display_title || it.title} — try the Discogs link`, true); return; }
       const best = years[0];
-      if (sel) { sel.value = String(best.year); sel.classList.remove("unknown"); sel.classList.add("attention"); setTimeout(() => sel.classList.remove("attention"), 1500); }
+      if (sel) { sel.value = String(fileYear(best.year)); sel.classList.remove("unknown"); sel.classList.add("attention"); setTimeout(() => sel.classList.remove("attention"), 1500); }
       if (badge) { badge.textContent = `${best.year} · MusicBrainz`; badge.className = "yearbadge medium"; badge.title = years.slice(0, 8).map(y => `${y.year} · ${y.release}`).join("\n"); }
       b.textContent = `${best.year} (${years.length} release${years.length === 1 ? "" : "s"})`;
-      toast(`${it.artist} – ${it.display_title || it.title}: earliest release ${best.year} (${esc(best.release)}) — Keep files it there`);
+      toast(`${it.artist} – ${it.display_title || it.title}: earliest release ${best.year} (${esc(best.release)}) — Keep files it in ${fileYear(best.year)}`);
     } catch (err) { b.disabled = false; b.textContent = "find year"; toast("Year lookup failed: " + /** @type {Error} */ (err).message, true); }
   });
   host.appendChild(b);

@@ -19,7 +19,8 @@ playlists as they are at that moment, and checks every copy with YouTube before 
     candidate checked with videos.list to play here and embed, to be the same take (editions.same_recording) and,
     for a replacement, to be within a few seconds of the dead copy's length.
  5. File it in the verified year: the original family by the song's earliest release (years.verdict — a remaster
-    dated by the original, a single before its album), a remix or live take by its own release. Only a strong verdict
+    dated by the original, a single before its album), a remix or live take by its own release. Anything released
+    before the earliest year playlist (`youtube_music.first_year`, 1979) files into that one: 1975 → 1979. Only a strong verdict
     reached under the current matching rules moves a copy; anything weaker is listed for review, never acted on.
  6. Write: the kept copy is added first, then the other copies are removed — each removal by the playlist item id read
     tonight, so a copy is never removed twice or by guesswork. Every write goes to data/cleanup_log.json with its
@@ -47,7 +48,7 @@ import requests
 
 from . import years as Y
 from .editions import FORM_RANK, edition_of, same_recording, song_key
-from .util import CACHE_DIR, DATA_DIR, SITE_DATA_DIR, Deadline, Http, item_key, log, norm, read_json, utcnow, write_json
+from .util import CACHE_DIR, DATA_DIR, FIRST_YEAR, SITE_DATA_DIR, Deadline, Http, filing_year, first_year, item_key, log, norm, read_json, utcnow, write_json
 
 STATE_PATH = DATA_DIR / "cleanup_state.json"
 LEDGER_PATH = DATA_DIR / "cleanup_log.json"
@@ -547,8 +548,13 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
     fixes, reviews = [], []
     keep_all = any(f"{k}|keep" in held for k in song.keys)
     year_ok = any(f"{k}|yearok" in held for k in song.keys)
+    floor = int(ctx.get("first_year") or FIRST_YEAR)
     for take, copies in song.takes().items():
         vd = year_verdict(ctx["cache"], song, take, copies)
+        released = vd["year"]
+        if released:
+            vd["year"] = filing_year(released, floor)      # 1979 holds everything released in 1979 or before
+        when = f"{released}, filed in {vd['year']}" if released and released != vd["year"] else str(vd["year"])
         filed = {c.year for c in copies}
         target, move_note = "", ""
         if vd["year"] and any(c.year != str(vd["year"]) for c in copies):
@@ -561,23 +567,24 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
                 plan.waiting["year re-check under the current rules"] += 1
             elif not trusted:
                 if y not in filed:
-                    reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {y}, but nothing corroborates it: check before moving", copies, year=int(y), link=vd.get("link")))
+                    reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {when}, but nothing corroborates it: check before moving", copies, year=int(y), link=vd.get("link")))
             elif int(y) > min(int(c.year) for c in copies if c.year.isdigit()) and (vd.get("agree", 0) < 2 or not opts["move_to_later_year"]):
                 # a later year than you filed it in is where catalogues that miss the first release put it (Twin Shadow
                 # "Shooting Holes", 2010, came back 2011; Röyksopp "Running To The Sea", a 2012 single, 2014 from two
                 # catalogues that list only the album): only the curator knows, so it is asked, never moved unattended
                 agreed = "two catalogues agree" if vd.get("agree", 0) >= 2 else "no second catalogue agrees"
-                reviews.append(_review(song, take, "later-year", f"{vd['source']} says {y}, later than you filed it ({agreed}): check before moving",
+                reviews.append(_review(song, take, "later-year", f"{vd['source']} says {when}, later than you filed it ({agreed}): check before moving",
                                        copies, year=int(y), link=vd.get("link")))
-            elif earliest_added and int(earliest_added[:4]) < int(y):
-                reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {y}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
+            elif earliest_added and int(earliest_added[:4]) < int(released):
+                reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {released}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
             elif y not in ctx["playlists"]:
                 # "keep as is" is the only answer the tab offers here (there is nowhere to move it to): once given,
                 # the question is not asked again every night
                 if not keep_all:
-                    reviews.append(_review(song, take, "no-playlist", f"verified {y} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y), link=vd.get("link")))
+                    reviews.append(_review(song, take, "no-playlist", f"verified {when} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y), link=vd.get("link")))
             elif opts["move_to_verified_year"]:
-                target, move_note = y, f"filed in {y}: {'its own release' if take != 'original' else 'the earliest release of the song'} ({vd['source']}, {vd['strength']})"
+                older = f", released {released}: {y} holds everything from {y} and before" if released != vd["year"] else ""
+                target, move_note = y, f"filed in {y}: {'its own release' if take != 'original' else 'the earliest release of the song'} ({vd['source']}, {vd['strength']}{older})"
         if keep_all:
             if target:
                 reviews.append(_review(song, take, "held-wrong-year", f"marked fine as it is, but filed outside {target}, its verified year ({vd['source']})", copies, year=int(target), link=vd.get("link")))
@@ -1010,7 +1017,7 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
     looked = verify_years(songs, cache, cfg, http, Deadline(minutes)) if minutes > 0 else 0
     if looked and hasattr(http, "save"):
         http.save()
-    ctx = {"holds": holds, "playlists": playlists, "cache": cache, "audio": {}, "replacements": {}}
+    ctx = {"holds": holds, "playlists": playlists, "cache": cache, "audio": {}, "replacements": {}, "first_year": first_year(cfg)}
     first = make_plan(songs, opts, ctx)
     audio, repl, searched = gather_candidates(first, reader, cfg, opts, deadline)
     plan = make_plan(songs, opts, {**ctx, "audio": audio, "replacements": repl, "searched": searched, "final": True})

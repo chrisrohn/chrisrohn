@@ -134,6 +134,26 @@ def source_days(cfg: dict, key: str, default: int = 10) -> int:
     return int(shared) if shared else int(default)
 
 
+FIRST_YEAR = 1979   # the earliest year playlist: anything released before it is filed there ("1979 and earlier")
+
+
+def first_year(cfg: dict | None) -> int:
+    """The earliest year playlist (`youtube_music.first_year`): every older release is filed into it."""
+    try:
+        return int(((cfg or {}).get("youtube_music") or {}).get("first_year") or FIRST_YEAR)
+    except (TypeError, ValueError):
+        return FIRST_YEAR
+
+
+def filing_year(year, floor: int = FIRST_YEAR) -> int | None:
+    """The year playlist a release year files into: the year itself, or `floor` for anything older (1975 → 1979)."""
+    try:
+        y = int(str(year)[:4])
+    except (TypeError, ValueError):
+        return None
+    return max(y, floor)
+
+
 def backfill_years(cfg: dict) -> int:
     """How many years back the artist-watch sources reach when the current timeframe runs thin (`backfill.years`, 0 = off)."""
     try:

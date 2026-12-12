@@ -26,7 +26,7 @@ from .models import Item
 from .profile import LastFm, load_profile
 from .resolve import AUDIO, LOOKUP, VIDEO, audio_summary, cached_states, collapse_shared_videos, drop_by_length, is_audio, resolve_all
 from .score import dedupe, score_items
-from .util import CACHE_DIR, DATA_DIR, SITE_DATA_DIR, Deadline, Http, log, norm, read_json, read_versioned, utcnow, write_json, write_versioned
+from .util import CACHE_DIR, DATA_DIR, SITE_DATA_DIR, Deadline, Http, filing_year, first_year, log, norm, read_json, read_versioned, utcnow, write_json, write_versioned
 from .years import verify_years
 
 CATALOG_PATH = SITE_DATA_DIR / "catalog.json"
@@ -355,12 +355,12 @@ def build_catalog(cfg: dict, *, deadline_minutes: float | None = None) -> dict |
     verify_years(items, ccfg, http, deadline)
     http.save()
 
-    first_year = int((cfg.get("youtube_music") or {}).get("first_year", 1979))
+    floor = first_year(cfg)        # anything older files into the earliest year playlist (1975 → 1979)
     this_year = date.today().year
     # a track whose year has not been looked up yet waits for a later run: the tab is for reviewing, not for guessing
     pending = sum(1 for i in items if i.year_source == "pending")
     state.setdefault("first_seen", {})
-    items = [i for i in items if i.year_source != "pending" and (i.year is None or first_year <= i.year <= this_year)]
+    items = [i for i in items if i.year_source != "pending" and (i.year is None or i.year <= this_year)]
     playable = len(items)
     items = items[: int(c["max_items"] or 0) or None]
     today_s = date.today().isoformat()
@@ -374,9 +374,9 @@ def build_catalog(cfg: dict, *, deadline_minutes: float | None = None) -> dict |
     counts = _playlist_counts(profile)
     per_year: dict[str, int] = {}
     for it in items:
-        y = str(it.year) if it.year else "?"
+        y = str(filing_year(it.year, floor)) if it.year else "?"
         per_year[y] = per_year.get(y, 0) + 1
-    years = {str(y): {"playlist": counts.get(str(y), 0), "candidates": per_year.get(str(y), 0)} for y in range(this_year, first_year - 1, -1)}
+    years = {str(y): {"playlist": counts.get(str(y), 0), "candidates": per_year.get(str(y), 0)} for y in range(this_year, floor - 1, -1)}
     payload = {
         "generated_at": utcnow().isoformat(),
         "candidates": len(history.get("rows") or []),
