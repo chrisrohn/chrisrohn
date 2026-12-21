@@ -521,7 +521,8 @@ def _album_track(tracks: list[dict], it: Item, length: tuple[int | None, int | N
     return next((t for t in tracks if length_ok(_result_seconds(t), length)), title_track or tracks[0])
 
 
-def _from_album(detail: dict, it: Item, via: str, avoid: set[str] | None = None, length: tuple[int | None, int | None] | None = None) -> dict[str, Any] | None:
+def _from_album(detail: dict, it: Item, via: str, avoid: set[str] | None = None, length: tuple[int | None, int | None] | None = None,
+                bid: str | None = None) -> dict[str, Any] | None:
     tracks = [t for t in (detail.get("tracks") or []) if t.get("videoId") and not (avoid and t["videoId"] in avoid)]
     if not tracks:
         return None
@@ -530,7 +531,7 @@ def _from_album(detail: dict, it: Item, via: str, avoid: set[str] | None = None,
     found["album"] = detail.get("title")
     found["year"] = found.get("year") or detail.get("year")
     found["trackCount"] = len(tracks)
-    found["albumBrowseId"] = detail.get("browseId") or detail.get("audioPlaylistId")
+    found["albumBrowseId"] = bid or detail.get("browseId") or detail.get("audioPlaylistId")   # get_album does not repeat the id it was opened by
     found["playlistId"] = detail.get("audioPlaylistId")
     # the album lists each track's kind (usually the audio side, sometimes the video): keep what it says, and a track
     # it does not label stays unknown for the watch-playlist check rather than being assumed audio
@@ -604,7 +605,7 @@ def _lookup(yt, it: Item, avoid: set[str] | None = None, length: tuple[int | Non
         detail = yt.get_album(bid)
         names = [x.get("name") for x in (detail.get("artists") or [])]
         if not names or artist_agrees(it.artist, names):
-            found = _from_album(detail, it, "album-id", avoid, length)
+            found = _from_album(detail, it, "album-id", avoid, length, bid)
             if found:
                 # an album page can list the video side of a track: take the audio side, from the pair or a song search
                 if not prefer_audio(yt, found):
@@ -617,7 +618,7 @@ def _lookup(yt, it: Item, avoid: set[str] | None = None, length: tuple[int | Non
         or next((r for r in same_artist if titles_agree(want, r.get("title"))), None)
     if album and album.get("browseId"):
         detail = yt.get_album(album["browseId"])
-        found = _from_album(detail, it, "album", avoid, length)
+        found = _from_album(detail, it, "album", avoid, length, album["browseId"])
         if found:
             found["year"] = found.get("year") or album.get("year")
             if not prefer_audio(yt, found):

@@ -162,7 +162,7 @@ def test_quality_day_cuts_where_the_keeps_stop_and_keeps_a_few_long_shots():
     items = [_card(n, 0.4) for n in range(20)] + [_card(100 + n, 0.05) for n in range(30)]
     today = date(2026, 12, 4)
     day, q, size = build.quality_day(list(items), cfg, {"model": StubModel(), "history": None}, 400, today)
-    assert q == {"enabled": True, "bar": 0.15, "keep_rate": 0.25, "over_bar": 20, "thin_day": 0, "long_shots": 2, "held": 28}
+    assert q == {"enabled": True, "bar": 0.15, "keep_rate": 0.25, "over_bar": 20, "just_out": 0, "thin_day": 0, "long_shots": 2, "held": 28}
     assert size == 22 and len(day) == 22                                        # nobody is a newcomer without a history: the day is the vetted cards
     shots = [i for i in day if i.long_shot]
     assert len(shots) == 2 and all(i.keep_p == 0.05 and "a long shot: shown to keep the ranking honest" in i.reasons for i in shots)

@@ -2,16 +2,47 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import date
 from importlib import import_module
 
 from ..models import Item
-from ..util import Deadline, log
+from ..util import CACHE_DIR, Deadline, log, read_versioned, write_versioned
 
 HEALTH: dict[str, dict] = {}   # "<source or feed name>" -> {"ok": bool, "entries": n, "kept": n, "error": str|None}
 
 
 def report(name: str, ok: bool, entries: int = 0, kept: int = 0, error: str | None = None) -> None:
     HEALTH[name] = {"ok": ok, "entries": entries, "kept": kept, "error": (error or None) and str(error)[:120]}
+
+
+HEALTH_PATH = CACHE_DIR / "source_health.json"
+QUIET_DAYS = 7      # a source that answers with nothing at all for this long is reported as broken, not as fine
+
+
+def flag_silent(today: date | None = None) -> list[str]:
+    """Sources that answer every request and give nothing back. Such a source looked healthy: Bandcamp changed its
+    endpoint overnight on 2026-11-05 and went from 720 items a day to none, and for six weeks ⚙ said it was ok.
+    data/cache/source_health.json remembers the last day each one gave anything; past QUIET_DAYS its health row turns
+    red and says since when. (A blog whose posts were read and none matched is quiet, not silent: it has entries.)"""
+    today = today or date.today()
+    cache = read_versioned(HEALTH_PATH, 1, {"last": {}})
+    last: dict[str, str] = cache.setdefault("last", {})
+    silent = []
+    for name, h in HEALTH.items():
+        if not h["ok"]:
+            continue
+        if h["entries"] or h["kept"]:
+            last[name] = today.isoformat()
+            continue
+        since = last.setdefault(name, today.isoformat())       # first seen silent: the week starts now
+        if (today - date.fromisoformat(since)).days >= QUIET_DAYS:
+            HEALTH[name] = {**h, "ok": False, "error": f"answers, but has given nothing since {since}"}
+            silent.append(name)
+    if HEALTH:
+        write_versioned(HEALTH_PATH, 1, {"last": {n: d for n, d in last.items() if n in HEALTH}})
+    if silent:
+        log.warning("silent sources (they answer with nothing): %s", ", ".join(silent))
+    return silent
 
 
 # The order is the order they run in, against one time budget (`sources.time_budget_minutes`). The quick sources go
@@ -22,6 +53,7 @@ def report(name: str, ok: bool, entries: int = 0, kept: int = 0, error: str | No
 SOURCE_MODULES = {
     "listenbrainz_fresh": "listenbrainz",
     "lastfm_similar": "lastfm_similar",
+    "kept_releases": "kept_releases",
     "musicbrainz_tags": "musicbrainz",
     "bandcamp": "bandcamp",
     "youtube_channels": "youtube_channels",
@@ -38,7 +70,7 @@ SOURCE_MODULES = {
     "ytmusic_artists": "ytmusic_artists",
     "musicbrainz_artists": "musicbrainz_artists",
 }
-PER_FEED_HEALTH = {"rss", "youtube_channels", "radio", "nts", "reddit", "apple_music", "difm", "mixcloud", "lastfm_similar"}   # these report for themselves (per feed / show / sub, or with their own error)
+PER_FEED_HEALTH = {"rss", "youtube_channels", "radio", "nts", "reddit", "apple_music", "difm", "mixcloud", "lastfm_similar", "bandcamp"}   # these report for themselves (per feed / show / sub, or with their own error)
 
 
 def run_sources(cfg: dict, profile: dict, http, deadline: Deadline | None = None) -> list[Item]:
@@ -68,4 +100,5 @@ def run_sources(cfg: dict, profile: dict, http, deadline: Deadline | None = None
             report(key, False, error=str(exc))
         finally:
             http.save()
+    flag_silent()
     return items

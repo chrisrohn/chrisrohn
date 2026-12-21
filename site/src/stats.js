@@ -23,7 +23,7 @@ function rates(table, top = 12, label = name => name.includes(":") ? name.split(
 
 /** What a feature of the keep model is, in words (discovery/model.py features). @type {Record<string, string>} */
 const FEATURE_LABELS = { g_rate: "how the feed has been going lately", a_up: "keeps by the act", a_dn: "skips by the act", a_rate: "the act's keep rate", a_new: "an act never rated",
-  a_lastup: "the act's last card was kept", a_lastdn: "the act's last card was skipped", a_streak: "skips in a row by the act", lib: "the act's songs in your playlists", lib0: "nothing by the act in your playlists",
+  a_lastup: "the act's last card was kept", a_lastdn: "the act's last card was skipped", a_streak: "skips in a row by the act", r_up: "you kept another song from the release", r_dn: "songs you skipped from the release", lib: "the act's songs in your playlists", lib0: "nothing by the act in your playlists",
   hp: "the station's plays of the act", hp0: "the station has never played the act", trk: "different songs by the act played", pptrk: "plays per song by the act", songplayed: "the station has played this very song",
   af: "the profile's affinity", y_none: "no release year known", y_cur: "released this year", y_age: "years since release", y_old: "older than the backfill window", nsrc: "found by several sources", collab: "a collaboration" };
 /** @param {string} name */

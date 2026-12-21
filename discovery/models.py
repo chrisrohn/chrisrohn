@@ -47,6 +47,8 @@ class Item:
     carried: str | None = None       # the day an unrated card was first shown, when it is carried over to a later day (carryover.py)
     similar_to: list[str] = field(default_factory=list)   # "Artist – Title" of the station's songs Last.fm says this one is like
     fit: float = 0.0                 # how strongly (summed match, weighted by the seeds): sources/lastfm_similar.py
+    from_kept: str | None = None     # the release a song you kept is on, when this is another song from it (sources/kept_releases.py)
+    arrived: date | None = None      # the day the artist watch first saw this release on an act's page it had already read (sources/ytmusic_artists.py)
     newcomer: bool = False           # an act new to the station, in the day's newcomer share (newcomers.py)
     keep_p: float | None = None      # how likely the card is to be kept (model.py); None when no model ranked the day
     long_shot: bool = False          # under the day's bar, shown anyway: one of the few that keep the model honest (build.quality_day)
@@ -63,6 +65,11 @@ class Item:
         self.remixer = self.remixer or p["remixer"]
         self.remix_kind = self.remix_kind or p["remix_kind"]
         return self
+
+    def new_since(self) -> date | None:
+        """The day this release came out, as well as anyone knows: the date a source states, else the day it appeared
+        on the act's YouTube Music page. A sighting (a blog post, a radio play) says nothing about it: None."""
+        return self.release_date if self.release_date and self.date_kind == "release" else self.arrived
 
     @property
     def display_title(self) -> str:
@@ -118,6 +125,8 @@ class Item:
             if x not in self.similar_to:
                 self.similar_to.append(x)
         self.fit = max(self.fit, other.fit)
+        self.from_kept = self.from_kept or other.from_kept
+        self.arrived = min((d for d in (self.arrived, other.arrived) if d), default=None)
         self.backfill = self.backfill and other.backfill    # a fresh sighting of an older release makes it current
         if self.kind == "release" and other.kind == "track":
             self.kind = "track"
@@ -129,5 +138,6 @@ class Item:
         d["display_title"] = self.display_title
         d["display"] = self.display
         d["release_date"] = self.release_date.isoformat() if self.release_date else None
+        d["arrived"] = self.arrived.isoformat() if self.arrived else None
         d["score"] = round(self.score, 3)
         return d

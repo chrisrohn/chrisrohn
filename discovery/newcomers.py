@@ -26,6 +26,8 @@ def fit_evidence(it: Item, profile: dict, ncfg: dict) -> str | None:
     """Why a newcomer fits the station's sound, or None when nothing says it does."""
     if it.fit > 0 and it.similar_to:
         return "like " + ", ".join(it.similar_to[:2])
+    if it.from_kept:
+        return "you kept another song from it"
     if it.match_kind in ("similar", "genre") and it.matched_artist:
         return "similar to your artists" if it.match_kind == "similar" else "a top act of your genres"
     tags = profile.get("tags") or {}

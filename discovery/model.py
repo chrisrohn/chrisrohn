@@ -14,6 +14,7 @@ card is, so a day can stop where the keeps do (build.quality_day) instead of alw
 What it knows about a card, all of it as things stood the moment the card was rated (nothing from later leaks in):
   * your record with the act — songs of theirs you kept and skipped, the smoothed rate against your overall one,
     whether the last verdict was a keep (kept 44% of the time) or a skip (24%, and 9% after nine skips in a row);
+  * your record with the release — whether you kept another song of it, how many you skipped (−1.2 in log-odds);
   * the act's place on the station — songs in the year playlists, all-time plays, tracks played, plays a track, each
     counted only from songs first played before that moment (the scrobble walk dates them), and whether the station
     has played this very song;
@@ -164,6 +165,7 @@ class Record:
         self.by_act: dict[str, list] = {}     # act → [keeps, skips, last verdict was a keep, skips in a row]
         self.up = 0
         self.down = 0
+        self.by_release: dict[tuple[str, str], list[int]] = {}      # (act, release) → [keeps, skips] of its songs
         self.recent = 0.25                    # your keep rate over the feed cards rated lately (a moving average over ~RECENT_SPAN of them)
 
     @property
@@ -179,7 +181,13 @@ class Record:
                 best = r
         return best or [0, 0, None, 0]
 
-    def add(self, artist: str | None, kept: bool, *, feed: bool = True) -> None:
+    def of_release(self, artist: str | None, release: str | None) -> list[int]:
+        """Your verdicts on the songs of one release so far."""
+        return self.by_release.get((norm(artist), norm(release))) or [0, 0] if release else [0, 0]
+
+    def add(self, artist: str | None, kept: bool, *, feed: bool = True, release: str | None = None) -> None:
+        if release:
+            self.by_release.setdefault((norm(artist), norm(release)), [0, 0])[0 if kept else 1] += 1
         self.up += kept
         self.down += not kept
         if feed:
@@ -204,7 +212,7 @@ def library_counts(profile: dict) -> dict[str, int]:
 
 def features(*, artist: str | None, title: str | None, sources: list[str], year: int | None, kind: str | None, affinity: float | None,
              key: str | None, at_ms: float, this_year: int, record: Record, library: dict[str, int], kept_since: dict[str, int],
-             timeline: StationTimeline, window_years: int = 5) -> dict[str, float]:
+             timeline: StationTimeline, window_years: int = 5, release: str | None = None) -> dict[str, float]:
     """Everything the model may know about a card at `at_ms`. `library` is the playlists as scanned now and
     `kept_since` the keeps made on the site from `at_ms` on (per act): the difference is the library as it was."""
     f: dict[str, float] = {"bias": 1.0}
@@ -225,6 +233,12 @@ def features(*, artist: str | None, title: str | None, sources: list[str], year:
     else:
         f["a_lastdn"] = 1.0
         f["a_streak"] = min(streak, 10) / 10.0
+    # …and with the release: another song of a record you kept from, or skipped from
+    rel_up, rel_dn = record.of_release(artist, release)
+    if rel_up:
+        f["r_up"] = 1.0
+    if rel_dn:
+        f["r_dn"] = min(4, rel_dn) / 4.0
     lib = max((max(0, library.get(a, 0) - kept_since.get(a, 0)) for a in acts(artist)), default=0)
     f["lib"] = math.log1p(lib)
     if not lib:
@@ -290,6 +304,8 @@ def outcomes(ratings: dict[str, dict], history_dir: Path, profile: dict, timelin
     record of their acts."""
     hist = _history_rows(history_dir)
     library = library_counts(profile)
+    # the release each rated song sits on, as the resolver's cache knows it
+    releases = {k: ((v or {}).get("yt") or {}).get("album") for k, v in (read_json(util.CACHE_DIR / "youtube.json", {}) or {}).items() if k in ratings and isinstance(v, dict)}
     ordered = sorted(((int(r.get("at") or 0), k, r) for k, r in ratings.items() if r.get("decision") in ("up", "down")), key=lambda x: (x[0], x[1]))
     kept_since: dict[str, int] = defaultdict(int)     # keeps from this rating on, per act: taken off the library as scanned today
     for _, _, r in ordered:
@@ -305,9 +321,9 @@ def outcomes(ratings: dict[str, dict], history_dir: Path, profile: dict, timelin
             day = h["day"]
             x = features(artist=r.get("artist") or h.get("a"), title=r.get("title"), sources=h.get("s") or [], year=h.get("y"), kind=h.get("m"),
                          affinity=h.get("af"), key=k, at_ms=at, this_year=int(day[:4]), record=record, library=library, kept_since=kept_since,
-                         timeline=timeline, window_years=window_years)
+                         timeline=timeline, window_years=window_years, release=releases.get(k))
             rows.append({"id": k, "x": x, "y": 1 if kept else 0, "at": at, "sc": float(h.get("sc") or 0.0), "day": day})
-        record.add(r.get("artist"), kept, feed=bool(h))
+        record.add(r.get("artist"), kept, feed=bool(h), release=releases.get(k))
         if kept:
             for a in acts(r.get("artist")):
                 kept_since[a] -= 1
@@ -416,7 +432,7 @@ class KeepModel:
         year = it.year or (it.release_date.year if it.release_date and it.date_kind == "release" else it.stated_year)
         return features(artist=it.artist, title=it.display_title, sources=it.sources, year=year, kind=it.match_kind, affinity=it.affinity, key=it.key,
                         at_ms=self.now_ms, this_year=today.year, record=self.record, library=self.library, kept_since={}, timeline=self.timeline,
-                        window_years=self.window_years)
+                        window_years=self.window_years, release=(it.youtube or {}).get("album"))
 
     def p(self, it, today: date | None = None) -> float:
         return round(predict(self.weights, self.features_of(it, today)), 4)

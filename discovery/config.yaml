@@ -240,10 +240,28 @@ sources:
   # Every release from this year and the backfill window is returned on every run; the feed decides what is fresh.
   ytmusic_artists:
     enabled: true
-    top_artists: 700          # checked per run (about 0.3 s each), rotating through the pool so everyone comes round every few days
+    # Until 2026-12-21 the 4,000 acts took turns, 700 a run, so an act you love was looked at every sixth day. This
+    # year's releases by the 2,000 strongest were kept 36% of the time, by the next 2,000 10%: the first are checked
+    # every run now, with every act you just kept a song by (716 of those were outside the pool, never looked at).
+    core: 2000                # the strongest acts, checked on every run
+    kept_acts: 1000           # …and up to this many more acts you kept a song by in the last `kept_days`, wherever they rank
+    kept_days: 120
+    top_artists: 350          # the rest of the pool checked per run, rotating so everyone comes round within a week
+    workers: 4                # artist pages asked for at a time (about 0.3 s each)
+    arrival_days: 21          # a release missing from the act's page at a look this recent has just come out (`arrived`)
     pool: 4000                # the strongest N profile artists of the kinds below, by affinity: the acts the station plays, its whole history included
     # similar acts were kept 9% of the time (3% when the station had never played them): their releases are left to the tags
     kinds: [direct, saved]
+  # More from a release you kept: the album or EP behind every thumbs-up. A release is one card (its title track or
+  # opener), but once you have kept a song the next one from the same release is kept 64% of the time (25% for a card
+  # in general); the 971 releases kept in 120 days held about 4,300 tracks nobody was shown (discovery/sources/kept_releases.py).
+  kept_releases:
+    enabled: true
+    kept_days: 120           # releases with a song kept this recently, from this year and the backfill window
+    lookups_per_run: 400     # releases opened a run (remembered in data/cache/kept_releases.json; no API quota)
+    workers: 4
+    per_release: 3           # songs of one release offered at a time, the most played first; rate them and the next come
+    stop_after_skips: 2      # a release you skipped this many more songs of than you kept is left alone
   # New acts that sound like the station: Last.fm's similar tracks (track.getSimilar, listener co-occurrence) to the
   # station's own songs — the ones you kept lately, your picks, then the most played of the whole history — keeping
   # only songs by acts the station has never played. A batch of seeds a run through a cursor (data/cache/lastfm_similar.json).
@@ -400,7 +418,7 @@ ranking:
   # cards today (a cached audio hit, or a lookup still to make — build.py reads the resolver's cache first, so a
   # video with no audio side yet or a miss not yet due takes no slot). The slack covers what resolution then folds,
   # drops for length or hides as already filed.
-  candidate_slack: 100
+  candidate_slack: 250
   min_score: 0.6
   # One act must not own the day: past this many tracks by the same artist each further one loses `repeat_penalty`
   # from its score, so it drops down the list. Nor may one tag crawler: past `max_unknown_per_source` tracks by
@@ -428,6 +446,7 @@ ranking:
     # never played are not marked down: they are ranked among themselves for the day's newcomer share (`newcomers`).
     history: 1.0           # × relevance of the act's all-time plays (0 never … 1.0 at profile.history_reference_plays)
     similar_tracks: 1.5    # × fit (capped at 3): how strongly Last.fm listeners play it next to the station's songs
+    kept_release: 1.5      # another song from a release you kept a song of (used when no keep model ranks the day)
     explore: 1.0           # the exploration bonus for sources / tags / artists with little history (learn.explore)
     novelty: 0.3           # an artist the profile does not know, vouched for by an editorial feed or two sources
   freshness_days: 60       # a release this many days old has spent its freshness bonus (the sources look back ~90 days)
@@ -463,8 +482,17 @@ model:
 quality:
   enabled: true
   floor: 0.6               # × the recent keep rate: 0.6 × 22% ≈ 13% on 2026-12-04
+  new_floor: 0.4           # × the same rate for a release out in the last `new_days`: a new single is not left waiting under the bar
+  new_days: 30
   min_cards: 150           # a thin day is still a day: with fewer vetted cards over the bar, the best under it come back
   long_shots: 0.05         # this share of the day is drawn from under the bar anyway, so the model can learn it was wrong
+
+# ---------- New releases first: this year's music at the top of the list (discovery/new_releases.py) ----------
+# Ranked by chance alone, well-loved songs a radio channel played last night fill the top: on 2026-12-21, 40 of the
+# first 60 cards were from 2020 or earlier and 12 from this year. So the two are dealt together from the top down.
+new_releases:
+  enabled: true
+  share: 0.5               # of the acts the station plays, the share of every stretch that is this year's music, while it lasts
 
 # ---------- Newcomers: acts the station has never played (discovery/newcomers.py) ----------
 # A vetted act is kept far more often than a new one (26–37% against a few percent), so ranked together the new acts

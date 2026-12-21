@@ -24,7 +24,7 @@ def dedupe(items: list[Item]) -> list[Item]:
             by_artist_release[ar].merge(it)
             continue
         by_key[k] = it
-        if ar[1]:
+        if ar[1] and not it.from_kept:      # another song from a release is not the release: the album's own card must not fold into it
             by_artist_release.setdefault(ar, it)
     return list(by_key.values())
 
@@ -99,6 +99,9 @@ def score_items(items: list[Item], profile: dict, cfg: dict) -> list[Item]:
             s += float(w.get("similar_tracks", 0.0)) * min(3.0, it.fit)
             if it.similar_to:
                 reasons.append("like " + ", ".join(it.similar_to[:2]))
+        if it.from_kept:
+            s += float(w.get("kept_release", 0.0))
+            reasons.append(f"you kept a song from {it.from_kept}")
         tag_score = 0.0
         hits: list[str] = []
         for t in it.tags:
@@ -119,8 +122,9 @@ def score_items(items: list[Item], profile: dict, cfg: dict) -> list[Item]:
             reasons.append("editorial pick")
         if it.listen_count:
             s += w["listens"] * math.log10(it.listen_count + 1)
-        if it.release_date:
-            age = (today - it.release_date).days
+        when = it.release_date or it.arrived
+        if when:
+            age = (today - when).days
             s += w["freshness"] * max(0.0, 1.0 - age / fresh_days)
         else:
             s += w["freshness"] * undated

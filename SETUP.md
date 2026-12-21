@@ -496,7 +496,8 @@ All in `discovery/config.yaml → sources`, each with an `enabled` switch. Per-f
 |---|---|---|
 | `listenbrainz_fresh` | every release MusicBrainz knows from the last N days, by the acts you play or keep (`kinds`, `min_affinity`) or carrying your tags | nothing |
 | `musicbrainz_tags` | recent releases tagged with your genres, from artists you've never heard of | nothing |
-| `ytmusic_artists` | singles/albums of your profile artists straight from YouTube Music (the old Release Radar) | nothing |
+| `ytmusic_artists` | singles/albums of your profile artists straight from YouTube Music (the old Release Radar): the `core` acts and the ones you kept lately (`kept_acts`) on every run, `top_artists` of the rest in turn | nothing |
+| `kept_releases` | the other songs of every album and EP you kept a song from in the last `kept_days` | your ratings (`data/ratings.json`) |
 | `musicbrainz_artists` | release groups of your profile artists, by MusicBrainz artist id | nothing |
 | `youtube_channels` | curator / session channels via YouTube RSS, video IDs included | channel handles |
 | `bandcamp` | newest releases per Bandcamp tag | nothing |
@@ -532,7 +533,9 @@ Everything lives in `discovery/config.yaml`:
   does not, the day is ranked by the score exactly as before, and ⚙ → Stats says so.
 - `quality` — the day's bar: `floor` × your keep rate of the last two weeks is the least chance a card by an act
   the station plays needs to join the day (0.6; 0 shows everything), `min_cards` the day it is topped up to from
-  just under the bar, `long_shots` the share of the day drawn from under it to keep the model honest.
+  just under the bar, `new_floor` the lower bar for a release out in the last `new_days`, `long_shots` the share of the day drawn from under it to keep the model honest.
+- `new_releases.share` — how much of the list, from the top down, is this year's music while the day has it (0.5 =
+  every other card by an act the station plays; `enabled: false` ranks by chance alone).
 - `sources.radio.log_days` — how far back a build reads the hourly spin log of the SomaFM and DI.FM channels
   (`sources.radio.somafm`, `sources.difm.channels`; add a channel there and the hourly job follows it too).
 - `sources.lastfm_similar.pool_days` / `pool_max` — how long a new-act candidate stays in the pool after a seed
