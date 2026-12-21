@@ -193,6 +193,21 @@ def test_bandcamp_answers_without_releases_are_an_error(caches):
     assert sources.HEALTH["bandcamp"]["ok"] is False and "2 answers with no release" in sources.HEALTH["bandcamp"]["error"]
 
 
+def test_bandcamp_reads_the_renamed_fields_and_the_album_artist(caches):
+    from discovery.sources import bandcamp
+    row = {"itemType": "a", "title": "Falling in Love", "itemUrl": "https://label.bandcamp.com/album/falling?from=discover_page", "primaryImage": {"imageId": 27},
+           "albumArtist": "Firefly", "bandName": "Some Label", "bandLocation": "Milan, Italy", "releaseDate": f"{TODAY.isoformat()} 00:00:00 UTC", "trackCount": 6,
+           "playerData": {"title": "Falling in Love (Extended Version)", "artistName": "Firefly"}}
+
+    class Http:
+        def post(self, *a, **k):
+            return {"results": [row, {**row, "itemUrl": "https://act.bandcamp.com/album/own", "albumArtist": None, "bandName": "The Act"}]}
+    out = bandcamp.fetch({"sources": {"bandcamp": {"tags": ["italo-disco"], "slices": ["new"]}}}, {}, Http())
+    assert [i.artist for i in out] == ["Firefly", "The Act"] and out[0].title == "Falling in Love (Extended Version)" and out[0].release == "Falling in Love"
+    assert out[0].release_date == TODAY and out[0].release_type == "EP" and out[0].links == {"bandcamp": "https://label.bandcamp.com/album/falling"}
+    assert out[0].artwork.endswith("a27_7.jpg")
+
+
 def test_the_model_knows_your_record_with_a_release():
     from discovery.model import Record, StationTimeline, features
     rec = Record()

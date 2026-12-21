@@ -2,7 +2,10 @@
 
 Each tag is asked for every configured slice: "new" (newest arrivals, source "bandcamp") and "top" (what the
 Discover page is selling best — a human-filtered shelf, so those items are editorial, source "bandcamp:top").
-No key. Unofficial; if Bandcamp changes the endpoint the source logs a warning and the run continues.
+No key. Unofficial: overnight on 2026-11-05 every field was renamed (band_name → bandName, item_url → itemUrl, the
+featured track → playerData), and for six weeks the source read 720 rows a day and made nothing of them. Both spellings
+are read now, and answers that yield no release are reported as an error (⚙ feed health, and the log says what came).
+A label's page names the label as the band, so the album artist it states comes first.
 """
 from __future__ import annotations
 
@@ -29,6 +32,11 @@ def _post(http: Http, tag: str, size: int, cursor: str = "*", slice_: str = "new
     return http.post(DISCOVER_URL, json_body=body, headers={"Content-Type": "application/json", "Accept": "application/json"})
 
 
+def _first(row: dict, *names: str):
+    """The first of these fields the row states: the endpoint has spelled them both ways."""
+    return next((row[n] for n in names if row.get(n) not in (None, "")), None)
+
+
 def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
     scfg = cfg["sources"]["bandcamp"]
     per = int(scfg.get("per_tag", 60))
@@ -52,35 +60,35 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
         listed += len(results)
         shape = shape or str({k: type(v).__name__ for k, v in data.items()})[:300]
         for r in results:
-            url = r.get("item_url") or r.get("url")
+            url = str(_first(r, "itemUrl", "item_url", "url") or "").split("?from=")[0]
             if not url or url in seen:
                 continue
             seen.add(url)
-            artist = r.get("band_name") or r.get("artist") or ""
-            title = r.get("title") or r.get("album_title") or ""
+            artist = _first(r, "albumArtist", "album_artist", "bandName", "band_name", "artist") or ""
+            title = _first(r, "title", "album_title") or ""
             if not artist or not title:
                 continue
-            featured = r.get("featured_track") or {}
+            featured = _first(r, "playerData", "featured_track") or {}
             ftitle = featured.get("title") if isinstance(featured, dict) else None
-            item_type = r.get("item_type") or r.get("type") or "a"
+            item_type = _first(r, "itemType", "item_type", "type") or "a"
             tags = [tag.replace("-", " ")]
             for t in r.get("tags") or r.get("genres") or []:
                 name = t.get("norm_name") if isinstance(t, dict) else t
                 if name:
                     tags.append(str(name).replace("-", " "))
-            img = r.get("item_image_id") or r.get("art_id")
+            img = (r.get("primaryImage") or {}).get("imageId") or _first(r, "item_image_id", "art_id")
             out.append(Item(
                 artist=artist,
                 title=ftitle or title,
                 kind="track" if (ftitle or item_type == "t") else "release",
                 release=title,
-                release_type="Single" if item_type == "t" else ("Album" if int(r.get("track_count") or 0) >= 7 else "EP"),
-                release_date=parse_date(r.get("release_date")),
+                release_type="Single" if item_type == "t" else ("Album" if int(_first(r, "trackCount", "track_count") or 0) >= 7 else "EP"),
+                release_date=parse_date(_first(r, "releaseDate", "release_date")),
                 tags=tags,
                 sources=[label],
                 links={"bandcamp": url},
                 artwork=IMG.format(img=img) if img else None,
-                blurb=(r.get("band_location") or None),
+                blurb=_first(r, "bandLocation", "band_location"),
                 editorial=editorial,
             ))
     if asked and not out:
