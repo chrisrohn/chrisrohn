@@ -58,11 +58,12 @@ export interface Feed {
   learned?: LearnedSummary;
   model?: KeepModelReport | null;   // absent or null: the day is ranked by the hand-weighted score, as before
   // the day's bar (discovery/build.py quality_day): vetted cards under `bar` chance of a keep wait, bar a few long shots
-  quality?: { enabled: boolean; bar?: number; keep_rate?: number; over_bar?: number; thin_day?: number; long_shots?: number; held?: number; expected_keeps?: number | null };
+  quality?: { enabled: boolean; bar?: number; keep_rate?: number; over_bar?: number; just_out?: number; thin_day?: number; long_shots?: number; held?: number; expected_keeps?: number | null };
   feed_health?: Record<string, { ok: boolean; entries: number; kept: number; error?: string | null }>;
   recent_since?: number;        // the earliest year "new releases only" still counts as recent (the backfill window)
   newcomers?: { shown: number; fitting: number; unfitting: number; share: number };   // acts new to the station in the day (discovery/newcomers.py)
   carried?: number; carryover_held?: number;   // unrated cards from earlier days back in today's list, and how many are remembered
+  current?: number; from_kept?: number;   // this year's releases in the day, and more songs from releases the curator kept
   fresh_playable?: number; backfill?: number; backfill_candidates?: number;   // how much of the day came from the current timeframe, and what filled it
   rotation?: { enabled: boolean; waiting: number; acts: number; cooling: number; over_quota: number; per_artist: number; cooldown_days: number };   // songs waiting so other acts get a turn
   lastfm_user?: string; repo?: string; profile?: { built_at?: string; counts?: Record<string, number>; lastfm?: { ok: boolean; calls?: number; failed?: number; error?: string | null; since?: string | null; snapshot?: string | null } | null }; sources?: string[]; blogs?: string[]; items: FeedItem[];

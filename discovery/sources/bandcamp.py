@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from ..models import Item
 from ..util import Http, log, parse_date
+from . import report
 
 DISCOVER_URL = "https://bandcamp.com/api/discover/1/discover_web"
 IMG = "https://f4.bcbits.com/img/a{img}_7.jpg"
@@ -34,15 +35,22 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
     slices = [str(s) for s in (scfg.get("slices") or DEFAULT_SLICES)]
     out: list[Item] = []
     seen: set[str] = set()
+    asked = listed = 0
+    error: str | None = None
+    shape = ""
     for tag, slice_ in ((t, s) for t in (scfg.get("tags") or []) for s in slices):
         try:
             data = _post(http, tag, per, slice_=slice_)
         except Exception as exc:  # noqa: BLE001
             log.warning("bandcamp tag %s (%s) failed: %s", tag, slice_, exc)
+            error = str(exc)
             continue
+        asked += 1
         editorial = slice_ == "top"
         label = "bandcamp:top" if editorial else "bandcamp"
         results = data.get("results") or data.get("items") or []
+        listed += len(results)
+        shape = shape or str({k: type(v).__name__ for k, v in data.items()})[:300]
         for r in results:
             url = r.get("item_url") or r.get("url")
             if not url or url in seen:
@@ -75,4 +83,9 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
                 blurb=(r.get("band_location") or None),
                 editorial=editorial,
             ))
+    if asked and not out:
+        # what came back, so the log says how the endpoint changed rather than only that it did
+        error = f"{asked} answers with no release in them ({listed} rows)"
+        log.warning("bandcamp: %s; the answer looks like %s", error, shape)
+    report("bandcamp", bool(out) or not error, entries=listed, kept=len(out), error=None if out else error)
     return out

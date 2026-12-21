@@ -22,7 +22,7 @@ _FIELDS = {f.name for f in dataclasses.fields(Item)}
 # what a carried card needs again; the scoring fields (score, reasons, match) are worked out afresh every build
 _KEEP = ("artist", "title", "kind", "featuring", "remixer", "remix_kind", "release", "release_type", "release_date", "stated_year", "date_kind",
          "tags", "sources", "links", "artwork", "artist_mbids", "listen_count", "editorial", "backfill", "year", "year_source", "year_confidence",
-         "year_evidence", "original_year", "reissue_year", "youtube", "similar_to", "fit")
+         "year_evidence", "original_year", "reissue_year", "youtube", "similar_to", "fit", "from_kept", "arrived")
 
 
 def _path():
@@ -32,17 +32,19 @@ def _path():
 def _compact(it: Item) -> dict[str, Any]:
     d = dataclasses.asdict(it)
     d["release_date"] = it.release_date.isoformat() if it.release_date else None
+    d["arrived"] = it.arrived.isoformat() if it.arrived else None
     return {k: d[k] for k in _KEEP if d.get(k) not in (None, "", [], {}, False)}
 
 
 def item_from(d: dict[str, Any]) -> Item:
     """An Item from its stored form (unknown keys ignored, so an older or newer store still reads)."""
     kw = {k: v for k, v in d.items() if k in _FIELDS}
-    if kw.get("release_date"):
-        try:
-            kw["release_date"] = date.fromisoformat(str(kw["release_date"])[:10])
-        except ValueError:
-            kw["release_date"] = None
+    for k in ("release_date", "arrived"):
+        if kw.get(k):
+            try:
+                kw[k] = date.fromisoformat(str(kw[k])[:10])
+            except ValueError:
+                kw[k] = None
     return Item(**kw)
 
 

@@ -165,6 +165,9 @@ export function renderMeta() {
   const fill = f.backfill ? ` · ${f.backfill} filling in from earlier years` : "";
   // songs held back so other acts get a turn (discovery/rotation.py): by acts rated lately, or past the day's quota per act
   const turns = f.rotation?.waiting ? ` · ${f.rotation.waiting} by ${f.rotation.acts} recent acts wait their turn` : "";
+  // this year's releases, dealt in from the top (discovery/new_releases.py), and more songs from releases you kept (sources/kept_releases.py)
+  const current = f.current ? ` · ${f.current} from this year` : "";
+  const more = f.from_kept ? ` · ${f.from_kept} more from releases you kept` : "";
   // unrated cards from earlier days, back in today's list (discovery/carryover.py)
   const carried = f.carried ? ` · ${f.carried} still waiting from earlier days` : "";
   // acts new to the station, spread through the day (discovery/newcomers.py)
@@ -173,7 +176,7 @@ export function renderMeta() {
   const q = f.quality?.enabled ? f.quality : null;
   const yieldOf = q?.expected_keeps ? ` · ≈ ${Math.round(q.expected_keeps)} keeps expected` : "";
   const held = q?.held ? ` · ${q.held} under a ${Math.round(100 * (q.bar || 0))}% chance wait` : "";
-  $("#meta").textContent = `${f.count} candidates${yieldOf}${held}${fresh}${fill}${carried}${turns} · ${f.new_today} new today · built ${when ? relTime(when) : "?"} · profile: ${f.profile?.counts?.direct ?? "?"} artists + ${f.profile?.counts?.similar ?? "?"} similar + ${f.profile?.counts?.genre ?? 0} from your genres`;
+  $("#meta").textContent = `${f.count} candidates${yieldOf}${held}${current}${fresh}${more}${fill}${carried}${turns} · ${f.new_today} new today · built ${when ? relTime(when) : "?"} · profile: ${f.profile?.counts?.direct ?? "?"} artists + ${f.profile?.counts?.similar ?? "?"} similar + ${f.profile?.counts?.genre ?? 0} from your genres`;
   // Last.fm refusing the station's key: the profile is carried from its last good build and the newcomer source is dry
   const lf = f.profile?.lastfm; const notice = $("#notice");
   notice.hidden = !(lf && lf.ok === false);
@@ -209,7 +212,7 @@ function watchForToday() {
 }
 function fillYears() { const f = state.feed; state._years = (f?.years && f.years.length) ? f.years : range(new Date().getFullYear(), 1979); }
 /** @type {Record<string, string>} */
-const SOURCE_LABELS = { listenbrainz: "ListenBrainz", musicbrainz: "MusicBrainz", bandcamp: "Bandcamp", deezer: "Deezer", "deezer-editorial": "Deezer editorial", "deezer-related": "Deezer related", ytmusic: "YouTube Music", youtube: "YouTube channels", radio: "Radio plays", rss: "Blogs", spotify: "Spotify", reddit: "Reddit", apple: "Apple Music",
+const SOURCE_LABELS = { "ytmusic:kept": "More from a release you kept", listenbrainz: "ListenBrainz", musicbrainz: "MusicBrainz", bandcamp: "Bandcamp", deezer: "Deezer", "deezer-editorial": "Deezer editorial", "deezer-related": "Deezer related", ytmusic: "YouTube Music", youtube: "YouTube channels", radio: "Radio plays", rss: "Blogs", spotify: "Spotify", reddit: "Reddit", apple: "Apple Music",
   "lastfm:history": "Play history", "lastfm:top tracks": "Most played", "lastfm:loved": "Loved", "lastfm:artist top": "Your artists' hits", "lastfm:similar top": "Similar artists' hits" };
 /** A source as the site names it: the family's full name ("ytmusic" → "YouTube Music", never an abbreviation of a
  * trademark), a named feed by its own name ("rss:Gorilla vs. Bear" → "Gorilla vs. Bear"). @param {string} s */

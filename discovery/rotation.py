@@ -97,7 +97,8 @@ class Rotation:
 
     def is_new(self, it: Item) -> bool:
         days = int(self.cfg.get("new_release_days") or 0)
-        return bool(days and it.release_date and it.date_kind != "sighting" and 0 <= (self.today - it.release_date).days <= days)
+        when = it.new_since()       # the stated release date, else the day it appeared on the act's YouTube Music page
+        return bool(days and when and 0 <= (self.today - when).days <= days)
 
     def wait_days(self, it: Item) -> float:
         """Days until this song's act is due again (0 = due now). A new release never waits."""
