@@ -1991,3 +1991,30 @@ test("a day no model ranked reads as before: scores, no notice, and Stats says t
   await expect(page.locator("#stats-body")).toContainText("Not ranking today");
   expect(errors).toEqual([]);
 });
+
+test("the player lines up with the list and its three zones share one frame", async ({ browser }) => {
+  for (const [width, height] of [[1536, 800], [1100, 800], [800, 700]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block" });
+    const page = await ctx.newPage();
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, route => route.abort());
+    await page.goto("/index.html");
+    await page.locator("#list .card .art").first().click();
+    await expect(page.locator("#player")).toBeVisible();
+    await page.evaluate(() => document.body.classList.add("curator"));   // the verdict column at its fullest
+    for (const extra of [0, 60]) {   // as drawn, then with a zone grown well past the video's own height
+      const box = await page.evaluate(px => {
+        /** @type {HTMLElement} */ (document.querySelector(".np-spec")).style.paddingBottom = `${px}px`;
+        const rect = sel => { const r = document.querySelector(sel).getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+        return { list: rect("#list"), frame: rect(".player-frame"), meta: rect(".player-meta"), side: rect(".player-side"),
+          thumbs: new Set([...document.querySelectorAll(".player-side .thumbs .btn")].map(b => Math.round(b.getBoundingClientRect().top))).size };
+      }, extra);
+      const at = `${width}px wide, +${extra}px`;
+      expect(box.frame.left, at).toBeCloseTo(box.list.left, 0);
+      expect(box.side.right, at).toBeCloseTo(box.list.right, 0);
+      for (const zone of [box.meta, box.side]) { expect(zone.top, at).toBeCloseTo(box.frame.top, 0); expect(zone.bottom, at).toBeCloseTo(box.frame.bottom, 0); }
+      expect(box.frame.bottom - box.frame.top, at).toBeGreaterThanOrEqual(204);
+      expect(box.thumbs, at).toBe(1);
+    }
+    await ctx.close();
+  }
+});
