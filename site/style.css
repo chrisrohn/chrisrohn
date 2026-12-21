@@ -295,18 +295,18 @@ main { padding: var(--s-6) var(--gutter) calc(var(--player-h, 0px) + var(--s-8))
 .deck.off { display: contents; }   /* list view: the deck contributes no box, only the (fixed) player inside it */
 /* One framed block pinned above the bottom edge, centred on the feed's column and drawn like the list above it
    (2px ink border, 8px ink offset shadow): video | now playing | verdict. YouTube's embed rules fix the video at
-   200px tall or more, unobscured and on screen while it plays; at 16:9 that is 356×200, so the block is exactly that
-   tall and the two other zones fill it rather than float beside it. The columns add up to the feed's 1160px
+   200px tall or more, unobscured and on screen while it plays; at 16:9 that is 356×200, so the block is at least that
+   tall. All three zones stretch to the tallest one, so they always share one bottom edge. The columns add up to the feed's 1160px
    (356 + 4px of frame border, 650, 150) so the block lines up with the cards. The fixed strip itself is invisible
    and lets clicks through; only the three zones catch them. Each zone carries the border and shadow: the parts of a
    shadow that fall under the next zone are painted over, so the three read as one continuous frame. Under the
    block, a second row of plain paper as wide as the block and its shadow keeps the list from showing through the
    blank space beneath it (the gutters beside it hold nothing, so they stay open). */
-.player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: minmax(20px, 1fr) 360px minmax(0, 650px) 150px minmax(20px, 1fr); grid-template-rows: auto calc(24px + env(safe-area-inset-bottom, 0px)); align-items: stretch; color: var(--ink); pointer-events: none; }
+.player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: minmax(0, 1fr) 360px minmax(0, 650px) 150px minmax(0, 1fr); grid-template-rows: auto calc(24px + env(safe-area-inset-bottom, 0px)); align-items: stretch; color: var(--ink); pointer-events: none; }
 .player > * { position: relative; z-index: 1; grid-row: 1; pointer-events: auto; }
 .player::after { content: ""; grid-column: 2 / 5; grid-row: 2; margin-right: -8px; background: var(--paper); background-image: var(--grain); background-size: 240px 240px; pointer-events: auto; }
-/* content-box: the iframe inside is the full 356×200 (YouTube's minimum), the borders sit outside it */
-.player-frame { grid-column: 2; box-sizing: content-box; width: 356px; height: 200px; overflow: hidden; background: #000; border: 2px solid var(--ink); box-shadow: 8px 8px 0 var(--ink); }
+/* content-box: the iframe inside is at least the full 356×200 (YouTube's minimum), the borders sit outside it */
+.player-frame { grid-column: 2; box-sizing: content-box; width: 356px; min-height: 200px; overflow: hidden; background: #000; border: 2px solid var(--ink); box-shadow: 8px 8px 0 var(--ink); }
 .player-frame iframe { width: 100%; height: 100%; display: block; }
 .player-meta { grid-column: 3; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 12px 18px 12px 20px; background: var(--card); border: 2px solid var(--ink); border-width: 2px 0; box-shadow: 8px 8px 0 var(--ink); }
 .np-eyebrow { font: 700 var(--fs-micro)/1.4 var(--mono); letter-spacing: var(--track-wide); text-transform: uppercase; color: var(--accent-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -322,11 +322,11 @@ main { padding: var(--s-6) var(--gutter) calc(var(--player-h, 0px) + var(--s-8))
 .np-sources:empty { display: none; }
 .player-meta .player-controls { margin-top: auto; }
 /* the verdict column: score above, the thumbs, and the one up-next line; the close tab sits in the corner */
-.player-side { grid-column: 4; position: relative; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 8px; padding: 28px 16px 12px 14px; background: var(--card); border: 2px solid var(--ink); box-shadow: 8px 8px 0 var(--ink); text-align: right; }
+.player-side { grid-column: 4; position: relative; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 8px; padding: 28px 14px 12px 12px; background: var(--card); border: 2px solid var(--ink); box-shadow: 8px 8px 0 var(--ink); text-align: right; }
 .np-close { position: absolute; top: -2px; right: -2px; width: 26px; height: 24px; border: 0; padding: 0; background: var(--ink); color: var(--on-ink); font: 700 var(--fs-base)/1 var(--mono); cursor: pointer; }
 .np-close:hover { background: var(--accent); color: var(--on-accent); }
-.player-side .thumbs { flex-wrap: wrap; justify-content: flex-end; gap: 5px; }   /* three verdicts in the 150px column, one row; ≠ wraps under the thumbs only if the font runs wide */
-.player-side .thumbs .btn { padding: 7px 8px; }
+.player-side .thumbs { align-self: stretch; gap: 5px; }   /* the verdicts share the 150px column's width, always one row: a second would make the block taller than the video */
+.player-side .thumbs .btn { flex: 1 1 0; min-width: 0; padding: 7px 0; }
 .np-next { max-width: 100%; border: 0; background: none; padding: 0; text-align: right; cursor: pointer; font: var(--fs-micro)/1.35 var(--mono); color: var(--muted); }
 .np-next::before { content: "up next"; display: block; font-size: var(--fs-micro); letter-spacing: var(--track-wide); text-transform: uppercase; margin-bottom: 2px; }
 .np-next b, .np-next span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -579,7 +579,7 @@ body.doc .tab { text-decoration: none; }
   .player::after { display: none; }
   .player > * { position: static; z-index: auto; grid-row: auto; }
   .player-frame, .player-meta { grid-column: auto; }
-  .player-frame { box-sizing: border-box; width: 100%; height: auto; aspect-ratio: 16/9; border: 0; border-bottom: 2px solid var(--ink); box-shadow: none; }
+  .player-frame { box-sizing: border-box; width: 100%; height: auto; min-height: 0; aspect-ratio: 16/9; border: 0; border-bottom: 2px solid var(--ink); box-shadow: none; }
   .player-meta { padding: 0 12px; background: transparent; border: 0; box-shadow: none; justify-content: center; }
   .player-side, .np-eyebrow, .np-spec, .np-sources, .np-artist .match { display: none; }
   .np-artist, .np-sep, .np-title { display: inline; font: inherit; text-transform: none; letter-spacing: 0; }
