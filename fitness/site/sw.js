@@ -8,10 +8,12 @@
  *    route's map saved at home is there in the woods. The style and tile index: network first, then the saved copy.
  *  - A GPX shared to the app from another app (Android's share sheet posts it here): kept in an inbox cache, and
  *    ride mode opens to import it.
+ *  - A ride that ended without signal waits in an outbox cache; Background Sync wakes this worker when signal is back,
+ *    and it goes to the sync (and Garmin Connect) with the app closed. Only ever to GitHub's API.
  *  - The cache name carries a hash of the app files, filled in at build time; an old cache is dropped on activate.
  *  - The dashboard's data lives in the page's own storage on this device, not in this cache. */
 const CACHE = "fitness-__VERSION__";
-const TILES = "fitness-tiles", INBOX = "fitness-inbox";
+const TILES = "fitness-tiles", INBOX = "fitness-inbox", OUTBOX = "fitness-outbox";
 const SHELL = ["./", "./index.html", "./ride.html", "./manifest.webmanifest", "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png",
   "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png", "./fonts/nimbus-sans-l-400.woff2", "./fonts/nimbus-sans-l-700.woff2"];
 const LATER = ["./vendor/maplibre-gl.mjs", "./vendor/maplibre-gl-worker.mjs", "./vendor/maplibre-gl.css"];   // the map: cached at install, not required for it
@@ -25,7 +27,7 @@ self.addEventListener("install", e => {
 });
 self.addEventListener("activate", e => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k.startsWith("fitness-") && k !== CACHE && k !== TILES && k !== INBOX) await caches.delete(k);
+    for (const k of await caches.keys()) if (k.startsWith("fitness-") && k !== CACHE && k !== TILES && k !== INBOX && k !== OUTBOX) await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -97,6 +99,22 @@ async function share(req) {
     }
   } catch { /* nothing usable: ride mode opens anyway */ }
   return Response.redirect(new URL("./ride.html?inbox=1", self.registration.scope).href, 303);
+}
+
+// ── rides that ended without signal (ride.js hold) ─────────────────────────────────────────────────────────────
+self.addEventListener("sync", e => { if (/** @type {any} */ (e).tag === "fitness-rides") /** @type {any} */ (e).waitUntil(navigator.locks ? navigator.locks.request(OUTBOX, sendHeld) : sendHeld()); });
+async function sendHeld() {
+  const cache = await caches.open(OUTBOX);
+  let failed = false;
+  for (const key of await cache.keys()) {
+    const hit = await cache.match(key), m = hit ? await hit.json().catch(() => null) : null;
+    if (!m || m.sent) continue;
+    if (!String(m.url).startsWith("https://api.github.com/repos/")) { await cache.delete(key); continue; }
+    const res = await fetch(m.url, { method: "POST", body: m.body, headers: { Authorization: `Bearer ${m.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json" } }).catch(() => null);
+    if (res && res.ok) await cache.put(key, new Response(JSON.stringify({ sent: Date.now() })));   // ride mode reads this, and doesn't send it twice
+    else failed = true;
+  }
+  if (failed) throw new Error("not all sent");   // the browser tries again later
 }
 
 // ── the morning notification: the sync pushes the day's call (encrypted end to end; see fitness/webpush.py) ──

@@ -19,7 +19,7 @@ on:
         type: string
         default: sync
       code:
-        description: the Strava authorization code, the notification subscription, or the bike job done
+        description: the Strava authorization code, the notification subscription, or what the app saves (a bike job, a check-in, trainer or outside, a finished ride)
         type: string
         default: ""
     secrets:

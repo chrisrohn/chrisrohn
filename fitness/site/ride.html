@@ -59,14 +59,19 @@
     <span class="climbbar" aria-hidden="true"><span id="cs-bar"></span></span>
   </section>
 
+  <div class="suggest" id="rolling" hidden role="alert"><span>You're rolling, and nothing's recording.</span><span class="sbtns"><button type="button" class="chip" id="rolling-no">Not now</button><button type="button" class="chip primary" id="rolling-yes">Start</button></span></div>
   <div class="suggest" id="suggest" hidden role="status"><span id="suggest-text"></span><span class="sbtns"><button type="button" class="chip" id="suggest-yes">Undo</button><button type="button" class="chip primary" id="suggest-no">OK</button></span></div>
   <div class="fuel" id="fuel" hidden role="alert"><b>Eat &amp; drink</b><span id="fuel-text"></span><button type="button" class="chip" id="fuel-ok">Done</button></div>
   </header>
+
+  <div class="lapbanner num" id="lapbanner" hidden aria-hidden="true"></div>
+  <div class="radar" id="radar" hidden><span class="sr" id="radar-sr" role="status"></span><b class="num" id="radar-d" aria-hidden="true"></b><span class="rcars" id="radar-cars" aria-hidden="true"></span></div>
 
   <main class="pages" id="pages" tabindex="0">
     <h1 class="sr">Ride mode</h1>
 
     <section class="page rmain" id="pg-workout" role="tabpanel" aria-labelledby="tab-workout">
+      <div class="venue" id="venue" hidden><span class="k" id="venue-k">Riding this</span><div class="seg" role="group" aria-labelledby="venue-k"><button type="button" class="chip" data-where="in" aria-pressed="false">Trainer</button><button type="button" class="chip" data-where="out" aria-pressed="false">Outside</button></div></div>
       <section class="stepcard" id="stepcard">
         <div class="stephead"><div class="stepname" id="step-name" aria-live="polite">Free ride</div><button type="button" class="chip more" id="w-tailor" aria-label="Change the workout">Change</button></div>
         <div class="rhero">
@@ -220,6 +225,22 @@
       <label>Auto lap every (mi or km, 0 = off) <input id="s-autolap" type="number" inputmode="decimal" step="0.5" min="0" max="50"></label>
       <label class="row"><input id="s-voice" type="checkbox"> Spoken cues</label>
       <label class="row"><input id="s-autopause" type="checkbox"> Auto-pause when stopped</label>
+      <label>Rolling with nothing recording
+        <select id="s-autostart">
+          <option value="ask">Ask me to start</option>
+          <option value="auto">Start by itself</option>
+          <option value="off">Do nothing</option>
+        </select>
+      </label>
+      <label>Forgot to end the ride
+        <select id="s-autoend">
+          <option value="30">Ends itself 30 min after you stop</option>
+          <option value="60">Ends itself an hour after you stop</option>
+          <option value="90">Ends itself 1½ hours after you stop</option>
+          <option value="0">Never ends by itself</option>
+        </select>
+      </label>
+      <div class="actions left"><button type="button" class="chip sensor" id="btn-radar"><i></i>Connect a rear radar (Varia)</button></div>
       <label class="row"><input id="s-autolock" type="checkbox"> Lock the screen at Start (hold to unlock: rain and bumps can't press anything)</label>
       <label class="row"><input id="s-steplap" type="checkbox"> A lap at each workout step</label>
       <label class="row"><input id="s-climbs" type="checkbox"> Hold efforts for the next climb (on a route)</label>
@@ -257,7 +278,7 @@
           <option value="off">Off</option>
         </select>
       </label>
-      <label class="row"><input id="s-upload" type="checkbox"> Send rides to the training sync (counts in the plan; to Garmin Connect when the watch didn't record it)</label>
+      <label class="row"><input id="s-upload" type="checkbox"> Send rides at End: into the plan, and to Garmin Connect and Strava</label>
       <div class="unitrow"><span>Theme</span><div class="seg" role="group" aria-label="Theme"><button type="button" class="chip" data-theme-pick="light" aria-pressed="false">Light</button><button type="button" class="chip" data-theme-pick="auto" aria-pressed="false">Auto</button><button type="button" class="chip" data-theme-pick="dark" aria-pressed="true">Dark</button></div></div>
       <div class="unitrow"><span>Units</span><div class="seg" role="group" aria-label="Units"><button type="button" class="chip" data-units="mi" aria-pressed="true">Imperial</button><button type="button" class="chip" data-units="km" aria-pressed="false">Metric</button></div></div>
       <div class="actions"><button type="submit" class="chip" value="cancel">Cancel</button><button type="submit" class="chip primary" value="save" id="s-save">Save</button></div>
@@ -359,6 +380,7 @@
   <dialog id="summary" aria-labelledby="summary-h">
     <form method="dialog" class="sform">
       <h2 id="summary-h">Ride summary</h2>
+      <div class="sendline"><p id="sum-sync" role="status"></p><button type="button" class="chip" id="sum-send" hidden>Send again</button></div>
       <div id="sum-body"></div>
       <div class="exports" id="sum-exports" hidden>
         <button type="button" class="chip primary" data-export="fit">FIT</button>

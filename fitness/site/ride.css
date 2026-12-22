@@ -116,6 +116,21 @@ span.chip {
 @media (prefers-reduced-motion: reduce) { .gauge .mark, .progress span { transition: none; } }
 
 /* what the app just changed on its own, with Undo */
+/* the lap just closed: over whatever screen you're on, for eight seconds */
+.lapbanner { position: fixed; z-index: 30; left: var(--sp-3); right: var(--sp-3); bottom: calc(var(--sp-8, 88px) + env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); align-items: baseline;
+  padding: var(--sp-3); background: var(--ink); color: var(--page); pointer-events: none; font-size: 1.15rem; }
+.lapbanner b { font-size: 1.6rem; }
+/* rear radar: the right edge is the road behind; the top is your back wheel */
+.radar { position: fixed; z-index: 25; right: 0; top: 25%; bottom: 25%; width: 14px; background: var(--good); pointer-events: none; }
+.radar.alert { background: var(--warn); }
+.radar b { position: absolute; top: 100%; right: 0; padding: 0 4px; background: var(--ink); color: var(--page); font-size: 1.1rem; }
+.radar b:empty { display: none; }
+.radar i { position: absolute; left: 0; width: 14px; height: 18px; margin-top: -9px; background: var(--ink); border: 2px solid var(--page); box-sizing: border-box; }
+.radar i.fast { background: var(--crit); }
+.venue { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.sendline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3); border: 2px solid var(--ink); margin-bottom: var(--sp-3); }
+.sendline p { margin: 0; flex: 1 1 14rem; font-weight: 700; }
+#sum-sync[data-state="done"]::before { content: "✓ "; } #sum-sync[data-state="bad"]::before { content: "! "; }
 .suggest { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3); background: var(--ink); color: var(--page); border-left: var(--sp-3) solid var(--zc2); font-size: var(--fs-body); line-height: 1.35; }
 .suggest span:first-child { flex: 1 1 14rem; }
 .suggest .sbtns { display: flex; gap: var(--sp-2); }

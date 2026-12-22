@@ -110,7 +110,9 @@ def lthr_from(acts: list[dict], traces: dict[str, dict], today, max_hr: float, d
     Friel's field markers: a hard 20 minutes averages about 105% of LTHR, and an hour flat out (a race) about 100%.
     Each ride of the last year with a heart-rate trace gives its best gap-free 20 and 60 minutes; the estimate is the
     highest of best-20 × 0.95 and best-60 across them, the second-highest when there are 5+ hard rides (one strap glitch
-    can't set your zones), bounded to 80–95% of max HR. It needs 3 rides with a genuinely hard 20 minutes (85%+ of
+    can't set your zones), bounded to 80–95% of max HR. A race of yours (`race`, marked by build.mark_races) with a
+    gap-free hour in it counts on its own: nobody rides an hour above threshold, so an hour's average raced is the best
+    evidence there is, and zones set below it would score the race as impossible. Otherwise it needs 3 rides with a genuinely hard 20 minutes (85%+ of
     max HR); until then the 89%-of-max default stands."""
     from datetime import timedelta
     since = (today - timedelta(days=days)).isoformat()
@@ -122,10 +124,14 @@ def lthr_from(acts: list[dict], traces: dict[str, dict], today, max_hr: float, d
         b20, b60 = best_mean(s.get("hr"), 20), best_mean(s.get("hr"), 60)
         if b20 and b20 >= 0.85 * max_hr:
             v = max(b20 * 0.95, b60 or 0)
-            cands.append({"lthr": v, "date": a["start"][:10], "name": a.get("name") or "a ride", "by": "60 min" if b60 and b60 >= b20 * 0.95 else "20 min"})
-    if len(cands) < 3:
-        return None
+            cands.append({"lthr": v, "date": a["start"][:10], "name": a.get("name") or "a ride", "by": "60 min" if b60 and b60 >= b20 * 0.95 else "20 min",
+                          "raced": b60 if a.get("race") else None})
     cands.sort(key=lambda c: c["lthr"], reverse=True)
-    pick = cands[1] if len(cands) >= 5 else cands[0]
+    raced = max((c for c in cands if c["raced"]), key=lambda c: c["raced"], default=None)
+    if not raced and len(cands) < 3:
+        return None
+    pick = (cands[1] if len(cands) >= 5 else cands[0]) if len(cands) >= 3 else None
+    if raced and (not pick or raced["raced"] >= pick["lthr"]):
+        pick = {**raced, "lthr": raced["raced"], "by": "raced hour"}
     lthr = round(min(0.95 * max_hr, max(0.80 * max_hr, pick["lthr"])))
     return {"lthr": lthr, "from": pick["name"], "date": pick["date"], "by": pick["by"], "rides": len(cands)}

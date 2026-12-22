@@ -270,15 +270,15 @@ test.describe("beyond the road", () => {
     expect(quiet(problems)).toEqual([]);
   });
 
-  test("the ride goes to the training sync by itself, and stops being sent once the sync lists it", async ({ page }) => {
+  test("the ride goes to the sync at End, is followed onto Garmin Connect, and can be sent again", async ({ page }) => {
     const problems = watch(page);
     await world(page);
-    const gh = { dispatches: [], have: [] };
+    const gh = { dispatches: [], have: [], uploads: {}, synced: "2026-01-01T00:00:00Z" };
     const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "GET, POST", "Content-Type": "application/json" };
     await page.context().route("https://api.github.com/**", async route => {
       const req = route.request(), u = new URL(req.url());
       if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS });
-      if (u.pathname.endsWith("/contents/status.json")) return gh.have.length ? route.fulfill({ status: 200, headers: CORS, body: JSON.stringify({ rides: gh.have }) }) : route.fulfill({ status: 404, headers: CORS, body: "{}" });
+      if (u.pathname.endsWith("/contents/status.json")) return gh.have.length ? route.fulfill({ status: 200, headers: CORS, body: JSON.stringify({ rides: gh.have, uploads: gh.uploads, synced: gh.synced }) }) : route.fulfill({ status: 404, headers: CORS, body: "{}" });
       if (u.pathname.endsWith("/actions/workflows/training.yml/dispatches")) { gh.dispatches.push({ auth: req.headers().authorization, body: JSON.parse(req.postData() || "{}") }); return route.fulfill({ status: 204, headers: CORS, body: "" }); }
       return route.fulfill({ status: 404, headers: CORS, body: "{}" });
     });
@@ -296,21 +296,29 @@ test.describe("beyond the road", () => {
     expect(body.inputs.action).toBe("service");
     expect(body.inputs.code.length).toBeLessThan(60000);
     const ride = JSON.parse(inflateRawSync(Buffer.from(body.inputs.code.replace(/^ride:/, ""), "base64url")).toString());
-    expect(ride).toMatchObject({ v: 1, name: expect.stringContaining("Sweet spot"), elapsed: expect.any(Number), dist: expect.any(Number), step: 5 });
+    expect(ride).toMatchObject({ v: 1, name: expect.stringContaining("Sweet spot"), elapsed: expect.any(Number), dist: expect.any(Number), step: 1 });
+    expect(ride.laps[0]).toEqual([0, expect.any(Number), expect.any(Number), 1]);   // the laps go too
     expect(ride.s.hr.some(h => h === 142)).toBe(true);
-    await expect(page.locator("#sum-sync")).toContainText("Sent to the training sync");
+    await expect(page.locator("#sum-sync")).toContainText("Garmin Connect has it in a minute or two");
     // it's in GitHub's queue: not sent again on the next look
     await page.evaluate(() => /** @type {any} */ (window).__ride.sendRides());
     expect(gh.dispatches.length).toBe(1);
     // the sync has it: off the list, and the ride says so
-    gh.have = [ride.id];
+    gh.have = [ride.id]; gh.uploads = { [ride.id]: { state: "failed", tries: 1, error: "Garmin said no" } };
     await page.evaluate(() => /** @type {any} */ (window).__ride.sendRides());
     await expect.poll(() => page.evaluate(() => /** @type {any} */ (window).__ride.outbox().length)).toBe(0);
     await page.locator("#summary button[value=close]").click();
     await page.locator("#tab-laps").click();
     await page.locator("#btn-rides").click();
     await page.locator("#ride-list [data-open]").click();
-    await expect(page.locator("#sum-sync")).toContainText("In the training sync");
+    await expect(page.locator("#sum-sync")).toContainText("Garmin said no");
+    // Send again: another run, and this time it lands
+    await page.locator("#sum-send").click();
+    await expect.poll(() => gh.dispatches.length).toBe(2);
+    gh.uploads = { [ride.id]: { state: "garmin" } }; gh.synced = "2026-01-01T00:05:00Z";
+    await page.evaluate(() => /** @type {any} */ (window).__ride.sendRides());
+    await expect(page.locator("#sum-sync")).toContainText("On Garmin Connect. Strava gets it from there.");
+    await expect(page.locator("#sum-send")).toBeHidden();
     expect(quiet(problems)).toEqual([]);
   });
 });

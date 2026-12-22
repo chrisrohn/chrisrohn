@@ -80,13 +80,14 @@
     climbs: prefs.climbs ?? true, reroute: prefs.reroute ?? true, profile: prefs.profile || "trekking", headingUp: prefs.headingUp ?? true,
     trainer: prefs.trainer || "auto", weight: val(own.weight, synced.weight), upload: prefs.upload ?? true, saver: prefs.saver || "auto",
     autoLock: prefs.autoLock ?? false, freeride: prefs.freeride || "all",
+    autoStart: ["ask", "auto", "off"].includes(prefs.autoStart) ? prefs.autoStart : "ask", autoEnd: [0, 30, 60, 90].includes(prefs.autoEnd) ? prefs.autoEnd : 60,
   };
   /** A number from the settings sheet: yours if it differs from the sync's (kept with what the sync said then), null to
    *  follow the sync again; a blank or junk entry changes nothing. */
   const mineOf = (cur, v, sync, sent) => (!Number.isFinite(v) ? cur : sync != null && Math.abs(v - sync) < 1e-9 ? null : [v, sent ?? null]);
   const savePrefs = () => ls.set("fitness-ride-prefs", JSON.stringify({ own, wheel: P.wheel, fuel: P.fuel, voice: P.voice,
     autoPause: P.autoPause, stepLap: P.stepLap, autoLap: P.autoLap, climbs: P.climbs, reroute: P.reroute, profile: P.profile, headingUp: P.headingUp,
-    trainer: P.trainer, upload: P.upload, saver: P.saver, autoLock: P.autoLock, freeride: P.freeride }));
+    trainer: P.trainer, upload: P.upload, saver: P.saver, autoLock: P.autoLock, freeride: P.freeride, autoStart: P.autoStart, autoEnd: P.autoEnd }));
   if (prefs.lthr != null && !prefs.own) savePrefs();   // the old shape, rewritten once
 
   // ── formatting ──────────────────────────────────────────────────────────────────────────────────────────
@@ -138,7 +139,11 @@
 
   // ── the day's session ───────────────────────────────────────────────────────────────────────────────────
   const daySel = $("day");
-  const days = (cfg.days || []).filter(d => (d.steps && d.steps.length) || d.race);
+  // trainer or outside (common.js venue, the dashboard's switch too): each day as it's ridden, its other version a tap away
+  const VEN = UI.venue;
+  let where = VEN.read(null, (cfg.days || [])[0]);
+  const daysNow = () => (cfg.days || []).map(d => { const r = VEN.apply(d, where); return r.steps ? r : d; }).filter(d => (d.steps && d.steps.length) || d.race);
+  let days = daysNow();
   const paintDays = () => {
     const quick = S.quick ? `<option value="quick">${esc(S.quick.title)}</option>` : "";
     daySel.innerHTML = quick + days.map((d, i) => {
@@ -169,6 +174,26 @@
   /** The race itself (not its warm-up): no timed steps, the race guide runs it. An older sync's "Race day" session
    *  came as warm-up + one long "Race" step; that's set aside too, so the gun never starts a warm-up timer. */
   const raceSession = () => !!(planned && (planned.race || /^Race day/.test(String(planned.title || ""))));
+  /** The session's own switch, before the ride: Trainer | Outside. */
+  function paintVenue() {
+    const box = $("venue"), on = !S.running && !!(planned && planned.other && planned.other.steps);
+    box.hidden = !on;
+    if (on) box.querySelectorAll("[data-where]").forEach(b => b.setAttribute("aria-pressed", String((/** @type {HTMLElement} */ (b).dataset.where === "in") === !!planned.indoor)));
+  }
+  $("venue").addEventListener("click", e => {
+    const b = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-where]"));
+    if (!b || S.running || !planned || !planned.date) return;
+    const at = daySel.value;
+    where = VEN.set({ day: planned.date, where: b.dataset.where }, iso(new Date()), null, (cfg.days || [])[0]);
+    days = daysNow();
+    paintDays();
+    daySel.value = at;
+    pickDay();
+    ls.set("fitness-venue-pending", VEN.code(where));   // the plan is rebuilt around it: from here when there's signal, else from the dashboard
+    clearTimeout(venueTimer);
+    venueTimer = window.setTimeout(sendVenue, 4000);
+  });
+  let venueTimer = 0;
   const pickDay = () => {
     planned = dayOf(daySel.value);
     S.plan = planned && !raceSession() ? planned.steps.map(s => ({ ...s })) : [];
@@ -178,16 +203,16 @@
 
   // ── ride state (saved every few seconds so a reload mid-ride picks up where it was) ───────────────────────
   const fresh = () => ({ running: false, paused: false, elapsed: 0, moving: 0, dist: 0, step: 0, stepStart: 0, hrSum: 0, hrSecs: 0, hrMax: 0, zones: [0, 0, 0, 0, 0],
-    trimp: 0, cadSum: 0, cadSecs: 0, pwSum: 0, pwSecs: 0, fuelAt: 0, fuelDue: false, ended: false, plan: [], intensity: 1, quick: null, rideId: "", wallStart: 0, chunk: 0,
+    trimp: 0, np4: 0, npSecs: 0, cadSum: 0, cadSecs: 0, pwSum: 0, pwSecs: 0, fuelAt: 0, fuelDue: false, ended: false, plan: [], intensity: 1, quick: null, rideId: "", wallStart: 0, chunk: 0,
     laps: [], lapStart: 0, lapElapsed: 0, lapDist: 0, pauses: [], autoPaused: false, still: 0, ascent: 0, maxSpeed: 0, held: 0, missed: 0, hot: 0, loadOffered: false, navAlong: 0, battSaid: false, tgtSecs: 0, tgtOn: 0, workSecs: 0, workOn: 0,
     tank: null, fuelSaid: 0, wbal: null, wbalLow: false, routeT0: null, mine: [], ghostSaid: 0, paceSaid: -1, paceHot: 0, wxSaid: [], windSec: 0, windSecs: 0, windHead: 0, windTail: 0,
-    raceSaid: [], hotSaidAt: 0 });
+    raceSaid: [], hotSaidAt: 0, stopSaid: false });
   const S = fresh();
   const live = { heading: null, anchor: null, hr: null, hrAt: 0, cad: null, cadAt: 0, power: null, powerAt: 0, pw: [], wheelSpeed: null, wheelAt: 0, gpsSpeed: null, gpsAt: 0, lastFix: null, alt: null, battery: null };
-  let samples = [];
+  let samples = [], leftAt = 0;
   try {
     const saved = jget("fitness-ride-state", null);
-    if (saved && saved.running && Date.now() - saved.savedAt < 12 * 3600e3) Object.assign(S, saved, { paused: true });
+    if (saved && saved.running && Date.now() - saved.savedAt < 14 * 864e5) { Object.assign(S, saved, { paused: true }); leftAt = saved.savedAt; }   // one left open is finished at start-up
   } catch { /* fresh ride */ }
   paintDays();
   const savedDay = jget("fitness-ride-state", null);
@@ -266,8 +291,11 @@
     trainer: { id: "btn-trainer", label: "smart trainer", services: [C.FTMS.service, C.TACX.service, "cycling_power", "cycling_speed_and_cadence"],
       prefixes: ["Tacx", "KICKR", "Wahoo KICKR", "Elite", "Saris", "Zwift Hub", "Wattbike", "JetBlack", "Van Rysel", "Magene", "ThinkRider"] },
   };
+  /** @type {any} */ (SENSORS).radar = { id: "btn-radar", label: "rear radar", services: [C.RADAR.service], prefixes: ["Varia", "RTL", "RCT", "RVR", "RearVue", "TRACKR RADAR", "Wahoo", "Magene", "L508"] };
   const hooked = new WeakSet();
-  const helpHtml = kind => kind === "trainer"
+  const helpHtml = kind => kind === "radar"
+    ? "<b>Radar not in the list?</b> Turn it on and hold its button until it blinks to pair, and close the Varia app: it talks to one phone app at a time. A head unit connected over ANT+ is fine alongside."
+    : kind === "trainer"
     ? "<b>Trainer not in the list?</b> Pedal to wake it (a Tacx Flow sleeps when the wheel stops), and close Tacx Training, Zwift or any other app holding it. A <b>Tacx Flow Smart</b> (T2240) shows as <b>Tacx Flow</b> followed by a number. The older, non-smart Flow (T2200) has no Bluetooth: it pairs only with Tacx's own head unit, so no phone app can drive it. Android: give Chrome <b>Nearby devices</b> permission and keep Location on."
     : kind === "hr"
     ? "<b>Strap not in the list?</b> Wear it with the pads wet: it sleeps until it feels a heartbeat. If it shows in your phone's own Bluetooth settings, tap it there and choose <b>Forget</b> (or Unpair): a strap held by the phone stops advertising, so the browser never sees it. It takes only a couple of Bluetooth links at once, so close Garmin Connect, Zwift or any other app using it (the watch can stay on it over ANT+). Android: give Chrome <b>Nearby devices</b> permission and keep Location on."
@@ -292,13 +320,14 @@
     };
     if (kind === "hr") return hook("heart_rate", "heart_rate_measurement", onHr);
     if (kind === "trainer") return hookTrainer(server, hook);
+    if (kind === "radar") return hook(C.RADAR.service, C.RADAR.data, onRadar);
     const a = await hook("cycling_speed_and_cadence", "csc_measurement", onCsc);
     const b = await hook("cycling_power", "cycling_power_measurement", onPower);
     if (b) live.powerMeter = true;
     return a || b;
   }
   // one live sensor per kind; a connection that fails says why (and what to try) instead of just turning red
-  const conn = { hr: null, csc: null, trainer: null };
+  const conn = { hr: null, csc: null, trainer: null, radar: null };
   async function attach(device, kind, quiet = false) {
     const s = SENSORS[kind], name = device.name || `the ${s.label}`;
     if (conn[kind] === device && device.gatt.connected) { chip(s.id, "on"); return true; }   // already streaming: don't hook it twice
@@ -316,7 +345,7 @@
         return true;
       }
       chip(s.id, conn[kind] && conn[kind].gatt.connected ? "on" : "off");
-      if (!quiet) help(kind, `${name} connected but sends no ${kind === "hr" ? "heart rate" : kind === "trainer" ? "trainer data" : "cadence, speed or power"}.`);
+      if (!quiet) help(kind, `${name} connected but sends no ${kind === "hr" ? "heart rate" : kind === "radar" ? "radar data" : kind === "trainer" ? "trainer data" : "cadence, speed or power"}.`);
     } catch (e) {
       chip(s.id, conn[kind] && conn[kind] !== device && conn[kind].gatt.connected ? "on" : "off");
       if (!quiet) help(kind, `Couldn't connect to ${name}${e && e.message ? ` (${e.message})` : ""}.`);
@@ -361,14 +390,38 @@
   $("btn-hr").addEventListener("click", () => connect("hr"));
   $("btn-csc").addEventListener("click", () => connect("csc"));
   $("btn-trainer").addEventListener("click", () => connect("trainer"));
+  $("btn-radar").addEventListener("click", () => { $("settings").close(); connect("radar"); });
   if (!navigator.bluetooth) noBluetooth();
   else if (typeof navigator.bluetooth.getDevices === "function") {
     navigator.bluetooth.getDevices().then(list => {
-      for (const kind of ["hr", "csc", "trainer"]) {
+      for (const kind of ["hr", "csc", "trainer", "radar"]) {
         const d = list.find(x => x.id === ls.get(`fitness-ride-${kind}`));
         if (d) { conn[kind] = d; rejoin(d, kind); }
       }
     }).catch(() => {});
+  }
+
+  // ── rear radar: cars coming up behind, as dots climbing a strip on the right edge of every screen (top = beside you);
+  //    a rising tone when the first one shows, a sharper one when it's closing fast, a soft low one when the road clears
+  const radar = { cars: [], at: 0, near: false };
+  function onRadar(dv) {
+    const cars = C.parseRadar(dv), now = Date.now(), fast = cars.some(c => c.v >= 60), seen = new Set(radar.cars.map(c => c.id));
+    if (cars.some(c => !seen.has(c.id)) && S.running) { beep(fast ? 1760 : 1175, 110, fast ? 3 : 2); buzz(fast ? [90, 50, 90, 50, 90] : [90, 50, 90]); }
+    if (radar.cars.length && !cars.length && S.running) beep(440, 140);
+    radar.cars = cars; radar.at = now;
+    paintRadar(now);
+  }
+  function paintRadar(now = Date.now()) {
+    const on = !!(conn.radar && conn.radar.gatt && conn.radar.gatt.connected);
+    if (radar.cars.length && now - radar.at > 6000) radar.cars = [];    // the radar went quiet: never show an old car
+    $("radar").hidden = !on;
+    if (!on) return;
+    $("radar-cars").replaceChildren(...radar.cars.slice(0, 8).map(c => { const i = document.createElement("i"); i.style.top = `${Math.min(100, c.d / C.RADAR.range * 100)}%`; if (c.v >= 60) i.className = "fast"; return i; }));
+    const near = radar.cars[0];
+    $("radar").classList.toggle("alert", !!near);
+    $("radar-d").textContent = near ? (P.km ? String(near.d) : String(Math.round(near.d * 3.28084 / 10) * 10)) : "";
+    const words = near ? `${radar.cars.length === 1 ? "A car" : `${radar.cars.length} cars`} behind` : "Clear behind";
+    if ($("radar-sr").textContent !== words) $("radar-sr").textContent = words;
   }
 
   // ── smart trainer: a Tacx Flow Smart (FE-C over Bluetooth) or any FTMS trainer ─────────────────────────────
@@ -1781,6 +1834,18 @@
     S.laps.push({ start: S.lapStart, end: now, trigger, time: S.elapsed - S.lapElapsed, dist: S.dist - S.lapDist, hr: st.avgHr, pw: st.avgPower, name: (steps()[S.step] || {}).name || "" });
     S.lapStart = now; S.lapElapsed = S.elapsed; S.lapDist = S.dist;
     paintLaps();
+    if (now - Date.now() > -5000) lapBanner();
+  }
+  /** The lap just closed, over every screen for eight seconds, against the one before it (like a head unit's lap page). */
+  let lapTimer = 0;
+  function lapBanner() {
+    const n = S.laps.length, l = S.laps[n - 1], p = S.laps[n - 2], v = l.time > 0 ? l.dist / l.time : 0, pv = p && p.time > 0 ? p.dist / p.time : 0;
+    const vs = p && Math.abs(l.dist - p.dist) < 0.05 * Math.max(l.dist, 1) ? `${l.time <= p.time ? "▲" : "▼"} ${clock(Math.abs(l.time - p.time))} ${l.time <= p.time ? "faster" : "slower"}` : pv && v ? `${v >= pv ? "▲" : "▼"} ${speedTxt(Math.abs(v - pv))} ${unitS()}` : "";
+    $("lapbanner").replaceChildren(...[`Lap ${n}`, clock(l.time), `${distTxt(l.dist)} ${unitD()}`, v ? `${speedTxt(v)} ${unitS()}` : "", l.hr ? `${Math.round(l.hr)} bpm` : "", l.pw ? `${Math.round(l.pw)} W` : "", vs].filter(Boolean)
+      .map((t, i) => { const e = document.createElement(i < 2 ? "b" : "span"); e.textContent = t; return e; }));
+    $("lapbanner").hidden = false;
+    clearTimeout(lapTimer);
+    lapTimer = window.setTimeout(() => { $("lapbanner").hidden = true; }, 8000);
   }
   function paintLaps() {
     const per = S.laps.slice().reverse();
@@ -1976,10 +2041,49 @@
   /** Rolling again after a stop: for 45 s heart rate is still catching up (or coming down), so nothing is judged. */
   const rolling = () => !!rollAt && S.elapsed - rollAt < 45;
 
+  const pw30 = [];
+  const npNow = () => (S.npSecs > 60 ? (S.np4 / S.npSecs) ** 0.25 : null);
+  /** Metres climbed an hour over the last minute, from the recorded heights. */
+  const vamNow = now => {
+    const rows = samples.slice(-60).filter(s => s[3] != null && now - s[0] < 75e3);
+    if (rows.length < 30) return null;
+    const mean = xs => xs.reduce((a, s) => a + s[3], 0) / xs.length, k = Math.floor(rows.length / 3), up = mean(rows.slice(-k)) - mean(rows.slice(0, k));
+    return up > 1 ? up / ((rows[rows.length - 1][0] - rows[0][0]) * 2 / 3) * 3600e3 : 0;
+  };
+  /** This lap so far, from the recording: heart rate, power, cadence. */
+  const lapAvg = i => { let n = 0, t = 0; for (let k = samples.length - 1; k >= 0 && samples[k][0] >= S.lapStart; k--) if (samples[k][i] != null) { n++; t += samples[k][i]; } return n > 2 ? t / n : null; };
+
+  // ── the two things a rider forgets: to start, and to stop ──────────────────────────────────────────────────
+  //    Rolling with nothing recording: "Start?" (or it starts itself). Stopped for a long time with the ride still open:
+  //    a reminder at 20 minutes, then the ride ends itself at the moment you stopped, and goes to the sync.
+  const WORTH = 300;                                   // s ridden: anything shorter isn't worth finishing for you
+  let rollSecs = 0, rollAsked = 0;
+  function watchStart(now, dt) {
+    if (P.autoStart === "off" || document.querySelector("dialog[open]")) { rollSecs = 0; return; }
+    const v = speedNow(now), riding = v != null && v > 2.2 && v < 14;
+    rollSecs = riding ? rollSecs + dt : 0;
+    if (!riding && !$("rolling").hidden && (v == null || v < 0.8)) $("rolling").hidden = true;
+    if (rollSecs < 8 || now - rollAsked < 5 * 60e3) return;
+    rollAsked = now; rollSecs = 0;
+    if (P.autoStart === "auto") { $("btn-start").click(); return; }
+    $("rolling").hidden = false; beep(880, 160, 3); buzz([200, 100, 200, 100, 200]); say("You're rolling. Tap Start to record.", false);
+  }
+  $("rolling-yes").addEventListener("click", () => { $("rolling").hidden = true; if (!S.running) $("btn-start").click(); });
+  $("rolling-no").addEventListener("click", () => { $("rolling").hidden = true; });
+  const stoppedAt = () => { const p = S.pauses[S.pauses.length - 1]; return !S.running || !(S.paused || S.autoPaused) ? 0 : p && !p[1] ? p[0] : leftAt; };
+  function watchEnd(now) {
+    const at = stoppedAt();
+    if (!at || !P.autoEnd || S.elapsed < WORTH) { if (!at) S.stopSaid = false; return; }
+    if (now - at >= P.autoEnd * 60e3) { endRide(at, true); return; }
+    if (now - at >= 20 * 60e3 && !S.stopSaid) { S.stopSaid = true; notice(`Stopped for 20 minutes. Finished? Hold End. If not, the ride ends and sends itself ${P.autoEnd} minutes after you stopped.`); }
+  }
+
   function tick() {
     const now = Date.now(), dt = last ? Math.min(5, (now - last) / 1000) : 1;
     last = now;
     driveTrainer(now);
+    if (!S.running) watchStart(now, dt); else watchEnd(now);
+    paintRadar(now);
     if (S.running && !S.paused) {
       if (now - wx.at > WX_EVERY) refreshWx();   // fresh conditions every half hour on a long ride
       if (live.lastFix && now - (NAV.lastAt || 0) > 1500) onFix(live.lastFix);   // a quiet GPS (standing still, under trees): keep judging the last fix
@@ -1999,7 +2103,11 @@
           S.zones[zoneOf(live.hr) - 1] += dt; S.trimp += trimpRate(live.hr) * dt / 60;
         }
         if (live.cad && now - live.cadAt < 4000 && live.cad > 0) { S.cadSum += live.cad * dt; S.cadSecs += dt; }
-        if (now - live.powerAt < 4000 && live.power != null) { S.pwSum += live.power * dt; S.pwSecs += dt; }
+        if (now - live.powerAt < 4000 && live.power != null) {
+          S.pwSum += live.power * dt; S.pwSecs += dt;
+          pw30.push(live.power); if (pw30.length > 30) pw30.shift();   // normalized power: the 30 s average, to the fourth power
+          if (pw30.length === 30) { S.np4 += (pw30.reduce((a, x) => a + x, 0) / 30) ** 4 * dt; S.npSecs += dt; }
+        } else pw30.length = 0;
         stamina(now, dt);
         // stops and starts: a stop is under 1.5 m/s after moving; rolling again opens a 45 s grace for the coaching
         if (spd != null) {
@@ -2286,6 +2394,7 @@
     /** @type {HTMLButtonElement} */ ($("btn-end")).disabled = !S.running;
     /** @type {HTMLButtonElement} */ ($("btn-lap")).disabled = !S.running;
     /** @type {HTMLSelectElement} */ (daySel).disabled = S.running;
+    paintVenue();
     if (TR.calibrate && !S.running && !note.dataset.cal) { note.dataset.cal = "1"; note.textContent = "The trainer asks for a calibration: run its spin-down in the Tacx Training app (tyre pumped, roller pressed the same as always), then connect it here again."; }
     note.hidden = S.running && !S.paused;   // setup help is for before the ride, not on the bars
     document.body.classList.toggle("riding", S.running && !S.paused);
@@ -2326,6 +2435,22 @@
     { id: "temp", k: "Weather", v: () => (wx.cur ? esc(tempTxt(wx.cur.temp)) : "—"),
       s: () => (wx.cur ? `feels ${tempTxt(wx.cur.feels)} · ${wx.cur.wind < 3 ? "calm" : `wind ${windTxt(wx.cur.wind)} ${windU()} from ${compass(wx.cur.dir)}`}${wx.cur.pop >= 30 ? ` · ${wx.cur.pop}% rain` : ""}` : "fetched at Start") },
     { id: "lap", k: "Lap", v: () => clock(S.elapsed - S.lapElapsed), s: () => `lap ${S.laps.length + 1} · ${distTxt(S.dist - S.lapDist)} ${unitD()}` },
+    { id: "laphr", k: "Lap HR", v: () => { const x = lapAvg(4); return x == null ? "—" : String(Math.round(x)); } },
+    { id: "lapspd", k: "Lap speed", v: () => (S.elapsed - S.lapElapsed > 5 ? u(speedTxt((S.dist - S.lapDist) / (S.elapsed - S.lapElapsed)), unitS()) : "—") },
+    { id: "lappw", k: "Lap power", v: () => { const x = lapAvg(6); return x == null ? "—" : u(Math.round(x), "W"); } },
+    { id: "lastlap", k: "Last lap", v: () => (S.laps.length ? clock(S.laps[S.laps.length - 1].time) : "—"),
+      s: () => { const l = S.laps[S.laps.length - 1]; return l ? `${distTxt(l.dist)} ${unitD()}${l.time > 0 ? ` · ${speedTxt(l.dist / l.time)} ${unitS()}` : ""}${l.hr ? ` · ${Math.round(l.hr)} bpm` : ""}` : ""; } },
+    { id: "zone", k: "HR zone", v: now => (live.hr && now - live.hrAt < 5000 ? `Z${zoneOf(live.hr)}` : "—"), s: () => { const t = S.zones.reduce((a, b) => a + b, 0); return t > 60 ? `${Math.round((S.zones[0] + S.zones[1]) / t * 100)}% in Z1–Z2` : ""; } },
+    { id: "lthrpct", k: "% threshold HR", ks: "% LTHR", v: now => (live.hr && now - live.hrAt < 5000 ? u(Math.round(live.hr / P.lthr * 100), "%") : "—") },
+    { id: "avgcad", k: "Avg cadence", v: () => (S.cadSecs ? u(Math.round(S.cadSum / S.cadSecs), "rpm") : "—") },
+    { id: "avgpw", k: "Avg power", v: () => (S.pwSecs ? u(Math.round(S.pwSum / S.pwSecs), "W") : "—") },
+    { id: "np", k: "Normalized power", ks: "NP", v: () => { const x = npNow(); return x == null ? "—" : u(Math.round(x), "W"); }, s: () => { const x = npNow(); return x == null ? "" : `IF ${(x / ftpNow()).toFixed(2)}`; } },
+    { id: "ftppct", k: "% FTP", v: () => { const p = pw10(); return p == null ? "—" : u(Math.round(p / ftpNow() * 100), "%"); } },
+    { id: "wkg", k: "W per kg", v: () => { const p = pw10(); return p == null ? "—" : (p / P.weight).toFixed(1); } },
+    { id: "kj", k: "Work", v: () => (S.pwSecs ? u(Math.round(S.pwSum / 1000), "kJ") : "—") },
+    { id: "kcal", k: "Calories", v: () => (S.tank && S.tank.kcal > 1 ? String(Math.round(S.tank.kcal)) : "—"), s: () => (S.tank && S.tank.kcal > 1 && !S.pwSecs ? "from heart rate" : "") },
+    { id: "vam", k: "VAM", v: now => { const x = vamNow(now); return x == null ? "—" : u(P.km ? Math.round(x / 10) * 10 : Math.round(x * 3.28084 / 50) * 50, `${unitE()}/h`); } },
+    { id: "gps", k: "GPS accuracy", ks: "GPS", v: now => (live.lastFix && now - live.lastFix.t < 10000 ? `±${u(eleTxt(live.lastFix.acc), unitE())}` : "—") },
     { id: "clock", k: "Time of day", v: now => ampm(now) },
     { id: "sunset", k: "Light left", v: now => { const sun = sunNow(now); if (!sun) return "—"; const left = (sun.sunset - now) / 60000; return left > 0 ? (left >= 60 ? `${Math.floor(left / 60)}<small>h</small> ${Math.round(left % 60)}<small>m</small>` : u(Math.round(left), "min")) : "Dark"; },
       s: now => { const sun = sunNow(now); return sun ? `sunset ${hhmm(sun.sunset)}` : ""; } },
@@ -2460,6 +2585,7 @@
     if (!S.running) {
       const plan = S.plan, quick = S.quick, intensity = S.intensity;
       FREE.said = []; FREE.offSince = 0;   // a new ride: every climb gets its callouts again
+      $("rolling").hidden = true; pw30.length = 0;
       Object.assign(S, fresh(), { running: true, plan, quick, intensity, rideId: uid(), wallStart: now, lapStart: now });
       samples = []; hrSpeed.length = 0; stops.length = 0; check = null; checkSaid = ""; hotFrom = 0; rollAt = 0; moving = false; rep = { under: 0, high: 0, n: 0 };
       const st = steps();
@@ -2474,7 +2600,7 @@
     } else {
       S.paused = !S.paused;
       if (S.paused) { S.pauses.push([now, 0]); if (lock) lock.release().catch(() => {}); flush(true); }
-      else { const p = S.pauses[S.pauses.length - 1]; if (p && !p[1]) p[1] = now; wake(); }
+      else { const p = S.pauses[S.pauses.length - 1]; if (p && !p[1]) p[1] = now; leftAt = 0; wake(); }
     }
     last = Date.now();
     save(); render();
@@ -2524,11 +2650,17 @@
   $("btn-unlock").addEventListener("click", e => { if (unlockHeld(e)) return; if (e.detail === 0) setTouchLock(false); });   // Enter / Space unlocks; a touch needs the hold
   $("btn-lock").addEventListener("click", () => setTouchLock(true));
 
-  async function endRide() {
+  /** Finish the ride: saved on the phone, then straight to the sync, Garmin Connect and Strava. @param {number} [at] when it
+   *  really ended (a ride left open ends where it stopped) @param {boolean} [byItself] */
+  async function endRide(at = Date.now(), byItself = false) {
     if (!S.running) return;
     setTouchLock(false);
-    const now = Date.now();
+    $("lapbanner").hidden = true;
+    const now = at;
+    const open = S.pauses[S.pauses.length - 1];
+    if (open && !open[1]) { if (now - open[0] < 1000) S.pauses.pop(); else open[1] = now; }
     lap(0, now);
+    $("lapbanner").hidden = true;
     S.running = false; S.paused = false; S.autoPaused = false;
     releaseTrainer();
     if (lock) lock.release().catch(() => {});
@@ -2537,7 +2669,9 @@
     ls.set("fitness-ride-last", JSON.stringify({ ...S, endedAt: now, samples: undefined }));
     ls.set("fitness-ride-state", null);
     S.step = 0; S.stepStart = 0;
+    leftAt = 0;
     showRide(ride, true);
+    if (byItself) say("Ride finished and saved.", false);
     if (ride.elapsed >= 120) queueRide(ride.id);
     render();
   }
@@ -2568,13 +2702,23 @@
     else if (checkSaid === "fresh") out.push("The commute check ran fresh: lower heart rate than usual for the speed.");
     return out;
   }
+  /** Bests among the rides on this phone, when there are enough of them to mean something. */
+  async function records() {
+    const old = (await DB.all("rides").catch(() => [])).filter(r => r.id !== S.rideId && !r.indoor), out = [];
+    if (old.length < 5 || !samples.some(s => s[1] != null)) return out;
+    const top = f => Math.max(...old.map(r => +f(r) || 0));
+    if (S.dist > top(r => r.dist)) out.push("your longest ride on this phone");
+    if (S.ascent > 100 && S.ascent > top(r => r.ascent)) out.push("your most climbing");
+    if (S.dist > 15000 && S.moving > 0 && S.dist / S.moving > top(r => (r.dist > 15000 && r.moving ? r.dist / r.moving : 0))) out.push("your fastest average over 15 km");
+    return out.length ? [`Record: ${out.join(", ")}.`] : [];
+  }
   async function saveRide(now) {
     const tss = Math.round(tssNow());
     const name = `${planned ? planned.title : NAV.route ? NAV.route.name : "Ride"} · ${new Date(S.wallStart || now).toLocaleDateString([], { month: "short", day: "numeric" })}`;
     const meta = { id: S.rideId || uid(), name, start: S.wallStart || now - S.elapsed * 1000, end: now, elapsed: S.elapsed, moving: S.moving, dist: S.dist, ascent: S.ascent, maxSpeed: S.maxSpeed,
       avgHr: S.hrSecs ? S.hrSum / S.hrSecs : null, maxHr: S.hrMax || null, avgCad: S.cadSecs ? S.cadSum / S.cadSecs : null, avgPower: S.pwSecs ? S.pwSum / S.pwSecs : null, tss, planned: planned && planned.load ? Math.round(+planned.load) : null,
       zones: S.zones, laps: S.laps, pauses: S.pauses, route: NAV.route ? NAV.route.name : null, routeId: NAV.route ? NAV.route.id : null,
-      startLL: (s => (s ? [s[1], s[2]] : null))(samples.find(x => x[1] != null)), check, indoor: !samples.some(s => s[1] != null), trainer: TR.used, note: rideNote(tss) };
+      startLL: (s => (s ? [s[1], s[2]] : null))(samples.find(x => x[1] != null)), check, indoor: !samples.some(s => s[1] != null), trainer: TR.used, np: npNow(), kcal: S.tank ? Math.round(S.tank.kcal) : null, note: [...rideNote(tss), ...await records()] };
     try {
       await DB.put("tracks", { id: meta.id, samples });
       await DB.put("rides", meta);
@@ -2598,20 +2742,21 @@
       cell("Avg HR", r.avgHr ? Math.round(n(r.avgHr)) : "—"), cell("Max HR", r.maxHr ? Math.round(n(r.maxHr)) : "—"),
       cell("Load (hrTSS)", `${Math.round(n(r.tss))}${r.planned ? ` / ${Math.round(n(r.planned))}` : ""}`), cell("Avg cadence", r.avgCad ? Math.round(n(r.avgCad)) : "—"),
       cell("Climbed", `${eleTxt(n(r.ascent))} ${unitE()}`),
-      r.avgPower ? cell("Avg power", `${Math.round(n(r.avgPower))} W`) : cell("Max speed", `${speedTxt(n(r.maxSpeed))} ${unitS()}`));
+      r.avgPower ? cell("Avg power", `${Math.round(n(r.avgPower))} W${r.np ? ` · NP ${Math.round(n(r.np))}` : ""}`) : cell("Max speed", `${speedTxt(n(r.maxSpeed))} ${unitS()}`),
+      ...(r.kcal ? [cell("Calories", String(Math.round(n(r.kcal))))] : []));
     const bar = node("div", "zbar sumbar", node("span"), node("span"), node("span"), node("span"), node("span"));
     bar.style.gridTemplateColumns = zones.map(z => `${Math.max(0.5, z / zt * 100)}fr`).join(" ");
     const v = r.check && ["hot", "fresh", "normal"].includes(r.check.verdict) ? r.check : null;
-    const did = Array.isArray(r.note) && r.note.length ? node("div", "did", node("h3", "k", "What this ride did"), node("ul", "", ...r.note.slice(0, 6).map(t => node("li", "", String(t))))) : null;
+    const did = Array.isArray(r.note) && r.note.length ? node("div", "did", node("h3", "k", "What this ride did"), node("ul", "", ...r.note.slice(0, 7).map(t => node("li", "", String(t))))) : null;
     $("sum-body").replaceChildren(...[did, grid, bar,
       node("p", "note mt-2", zones.map((z, i) => `Z${i + 1} ${clock(z)}`).join(" · ")),
       laps.length > 1 ? node("p", "note", `${laps.length} laps · ${laps.slice(0, 12).map((l, i) => `${i + 1}: ${clock(n(l.time))}`).join(" · ")}${laps.length > 12 ? " …" : ""}`) : null,
       v ? node("p", "note", `Commute check: HR ${n(v.diff) >= 0 ? "+" : "−"}${Math.abs(Math.round(n(v.diff)))} bpm against your usual for the speed (${v.verdict}).`) : null,
-      node("p", "note", `${justNow ? "Saved on this phone. " : ""}FIT goes straight into Garmin Connect (Import data), Strava (Upload) or TrainingPeaks. The watch's own file is still the official record, so upload this one only for rides the watch didn't record.`),
-      Object.assign(node("p", "note"), { id: "sum-sync" })].filter(Boolean));
+      node("p", "note", `${justNow ? "Saved on this phone. " : ""}The buttons below are for doing it by hand: a FIT goes into Garmin Connect, Strava or TrainingPeaks.`)].filter(Boolean));
     $("sum-exports").hidden = false;
     paintSync();
     $("summary").showModal();
+    followRide(r.id);
   }
   async function rideSamples(r) { return r._samples || ((await DB.get("tracks", r.id).catch(() => null)) || { samples: [] }).samples; }
   function download(blob, name) {
@@ -2660,14 +2805,21 @@
   });
   $("btn-rides").addEventListener("click", () => { paintRides(); $("rides").showModal(); });
 
-  // ── to the training sync: a ride rides a "service" run of the sync's workflow (its one text input carries the ride,
-  //    deflated), and the sync's status.json lists the rides it has, so one lost in GitHub's queue is sent again ──
+  // ── End → the training sync → Garmin Connect → Strava, by itself. A ride rides a "service" run of the sync's workflow
+  //    (its one text input carries the ride, deflated); that run uploads it to Garmin Connect, which hands it to Strava.
+  //    status.json says which rides the sync has and where each upload stands, so the summary can show it land, and one
+  //    lost in GitHub's queue is sent again. Ended without signal, it goes when signal returns, with the app closed too
+  //    where the browser can (Background Sync, sw.js).
   const cloud = () => { try { const x = JSON.parse(ls.get("fitness-cloud") || "null"); return x && x.repo && x.token ? x : null; } catch { return null; } };
   const outbox = () => jget("fitness-ride-outbox", []).filter(x => x && typeof x.id === "string");
   const setOutbox = list => ls.set("fitness-ride-outbox", list.length ? JSON.stringify(list.slice(-20)) : null);
+  const dropOut = id => { setOutbox(outbox().filter(o => o.id !== id)); unhold(id); };
+  const RESEND = 8 * 60e3, OUTBOX = "fitness-outbox";
   let sending = false, syncWhy = "";
+  /** The ride as finely as one input carries it: every second for a short one, every 5 s or so for a long day. */
   async function packRide(r, rows) {
-    for (const step of [5, 10, 20, 30, 60]) {
+    for (const step of [1, 2, 3, 5, 10, 20, 30, 60]) {
+      if (rows.length / step > 9000) continue;   // could never fit
       const z = new Uint8Array(await new Response(new Blob([JSON.stringify(C.rideDigest(r, rows, step))]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
       let s = "";
       for (let i = 0; i < z.length; i += 0x8000) s += String.fromCharCode(...z.subarray(i, i + 0x8000));
@@ -2677,54 +2829,130 @@
     return null;
   }
   const REPO = /^([A-Za-z0-9-]{1,39})\/([\w.-]{1,100})$/;   // owner/name, and nothing else reaches the URL
+  const ghUrl = (x, path) => { const m = REPO.exec(String(x.repo || "")); return m ? `https://api.github.com/repos/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}${path}` : ""; };
   const ghApi = (x, path, init = {}) => {
-    const m = REPO.exec(String(x.repo || ""));
-    if (!m) return Promise.reject(new Error("not a repository name"));
-    return fetch(`https://api.github.com/repos/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}${path}`, { cache: "no-store", ...init,
+    const url = ghUrl(x, path);
+    if (!url) return Promise.reject(new Error("not a repository name"));
+    return fetch(url, { cache: "no-store", ...init,
     headers: { Authorization: `Bearer ${x.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(init.body ? { "Content-Type": "application/json" } : {}), ...(init.headers || {}) } });
   };
-  function queueRide(id) { if (!outbox().some(x => x.id === id)) setOutbox([...outbox(), { id, sent: 0, tries: 0 }]); sendRides(); }
+  const DISPATCH = "/actions/workflows/training.yml/dispatches";
+  const service = (x, code) => JSON.stringify({ ref: x.branch || "main", inputs: { action: "service", code } });
+  const getStatus = x => ghApi(x, "/contents/status.json?ref=state", { headers: { Accept: "application/vnd.github.raw+json" } }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  async function sendVenue() {
+    const x = cloud(), code = ls.get("fitness-venue-pending");
+    if (!x || !code || !navigator.onLine) return;
+    try { if ((await ghApi(x, DISPATCH, { method: "POST", body: service(x, code) })).ok && ls.get("fitness-venue-pending") === code) ls.set("fitness-venue-pending", null); } catch { /* the dashboard sends it */ }
+  }
+  /** No signal: the packed ride waits where the service worker can reach it, and the browser wakes that when signal is back. */
+  async function hold(x, id, code) {
+    try {
+      const reg = /** @type {any} */ (await Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(no, 1500))]));
+      if (!reg.sync || !ghUrl(x, "")) return;
+      await (await caches.open(OUTBOX)).put(`./outbox/${encodeURIComponent(id)}`, new Response(JSON.stringify({ url: ghUrl(x, DISPATCH), token: x.token, body: service(x, code) }), { headers: { "Content-Type": "application/json" } }));
+      await reg.sync.register("fitness-rides");
+    } catch { /* no Background Sync here: the app sends it when it's next open */ }
+  }
+  async function unhold(id) { try { if (await caches.has(OUTBOX)) await (await caches.open(OUTBOX)).delete(`./outbox/${encodeURIComponent(id)}`); } catch { /* none */ } }
+  /** When the service worker sent a held ride, or 0. */
+  async function heldSent(id) { try { const m = (await caches.has(OUTBOX)) && await (await caches.open(OUTBOX)).match(`./outbox/${encodeURIComponent(id)}`); return m ? +(await m.json()).sent || 0 : 0; } catch { return 0; } }
+
+  function queueRide(id) { if (!outbox().some(x => x.id === id)) setOutbox([...outbox(), { id, sent: 0, tries: 0 }]); return sendRides(); }
+  /** What the sync's status says about a ride, kept on it: only a run that started after it was last sent counts. */
+  async function noteStatus(st, r) {
+    const up = st && st.uploads && typeof st.uploads === "object" ? st.uploads[r.id] : null, has = !!st && Array.isArray(st.rides) && st.rides.includes(r.id);
+    if (!has || (r.again && st.synced === r.seen)) return false;
+    r.seen = st.synced;
+    r.synced = r.synced || Date.now();
+    r.up = up && ["garmin", "watch", "short", "waiting", "failed"].includes(up.state) ? { state: up.state, error: String(up.error || "").slice(0, 200) } : null;
+    delete r.again;
+    await DB.put("rides", r).catch(() => {});
+    if (shown && shown.id === r.id) Object.assign(shown, { synced: r.synced, up: r.up, seen: r.seen, again: undefined });
+    return true;
+  }
   async function sendRides() {
     const x = cloud();
     if (!x || !P.upload || sending || !outbox().length) { paintSync(); return; }
-    if (!navigator.onLine) { syncWhy = "Waiting for a signal to send it to the training sync."; paintSync(); return; }
     sending = true;
     try {
-      // what the sync already has (status.json on its state branch)
-      const st = await ghApi(x, "/contents/status.json?ref=state", { headers: { Accept: "application/vnd.github.raw+json" } }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-      const have = new Set(st && Array.isArray(st.rides) ? st.rides : []);
-      for (const item of outbox()) {
+      const online = navigator.onLine, st = online ? await getStatus(x) : null;   // what the sync already has
+      // the service worker may be sending a held ride this very moment: one at a time, so nothing goes twice
+      const locked = fn => (navigator.locks ? navigator.locks.request(OUTBOX, fn) : fn());
+      await locked(async () => { for (const item of outbox()) {
         const r = await DB.get("rides", item.id).catch(() => null);
-        if (!r || have.has(item.id)) {
-          setOutbox(outbox().filter(o => o.id !== item.id));
-          if (r && !r.synced) { r.synced = Date.now(); await DB.put("rides", r).catch(() => {}); }
-          continue;
+        if (!r || await noteStatus(st, r)) { dropOut(item.id); continue; }
+        const swSent = await heldSent(item.id);
+        if (swSent > item.sent) {
+          item.sent = r.sent = swSent; item.tries += 1; setOutbox(outbox().map(o => (o.id === item.id ? item : o)));
+          await DB.put("rides", r).catch(() => {}); if (shown && shown.id === r.id) shown.sent = swSent;
+          unhold(item.id); syncWhy = "";
         }
-        if (item.sent && Date.now() - item.sent < 40 * 60e3) continue;   // in GitHub's queue: give it time
-        if (item.tries >= 5) { setOutbox(outbox().filter(o => o.id !== item.id)); syncWhy = "The training sync never took this ride: export the FIT and upload it by hand."; continue; }
+        if (item.sent && Date.now() - item.sent < RESEND) continue;   // on its way: a run takes a minute or two
+        if (item.tries >= 8) { dropOut(item.id); syncWhy = "The training sync never took this ride. Send it again, or export the FIT and upload it by hand."; continue; }
         const code = await packRide(r, await rideSamples(r));
-        if (!code) { setOutbox(outbox().filter(o => o.id !== item.id)); continue; }
-        const res = await ghApi(x, "/actions/workflows/training.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: x.branch || "main", inputs: { action: "service", code } }) });
+        if (!code) { dropOut(item.id); continue; }
+        if (!online) { await hold(x, item.id, code); syncWhy = "No signal: it goes to Garmin Connect as soon as there is."; continue; }
+        const body = service(x, code);
+        let res;
+        try { res = await ghApi(x, DISPATCH, { method: "POST", body, keepalive: body.length < 60000 }); }   // keepalive: it finishes even if the app is closed right after End
+        catch { await hold(x, item.id, code); syncWhy = "Couldn't reach GitHub: it goes as soon as there's signal."; break; }
         if (!res.ok) { syncWhy = res.status === 401 ? "GitHub didn't accept the app's token: connect the sync again on the dashboard." : res.status === 403 ? "The app's token can't start the sync (it needs Actions: read and write)." : `GitHub answered ${res.status}; it will try again.`; break; }
         setOutbox(outbox().map(o => (o.id === item.id ? { ...o, sent: Date.now(), tries: o.tries + 1 } : o)));
         r.sent = Date.now(); await DB.put("rides", r).catch(() => {});
+        if (shown && shown.id === r.id) shown.sent = r.sent;
+        await unhold(item.id);
         syncWhy = "";
-      }
-    } catch { syncWhy = "Couldn't reach GitHub: it will try again."; } finally { sending = false; }
+      } });
+    } catch { syncWhy = "That didn't go through: it will try again."; } finally { sending = false; }
     paintSync();
   }
-  /** The summary's line about the sync. */
-  function paintSync() {
-    const el = $("sum-sync");
-    if (!el || !shown) return;
-    const r = shown, queued = outbox().some(o => o.id === r.id);
-    el.textContent = !cloud() ? "Connect the training sync on the dashboard and rides go to it by themselves."
-      : !P.upload ? "Sending rides to the training sync is off (settings)."
-      : r.synced ? "In the training sync: it counts in the plan, and goes to Garmin Connect if the watch didn't record it."
-      : syncWhy && queued ? syncWhy
-      : queued || r.sent ? "Sent to the training sync: it counts in the plan from its next run." : "";
+  /** While the summary is open: look every 10 s until the ride is on Garmin Connect, or something says why not. */
+  let following = "";
+  async function followRide(id) {
+    if (following === id || !cloud() || !P.upload) return;
+    following = id;
+    for (let i = 0; i < 40 && following === id; i++) {
+      await new Promise(res => setTimeout(res, 10e3));
+      if (!shown || shown.id !== id || !(/** @type {HTMLDialogElement} */ ($("summary"))).open) break;
+      if (document.visibilityState !== "visible" || !navigator.onLine || !(shown.sent || shown.synced)) continue;
+      if (shown.up && !["waiting", "failed"].includes(shown.up.state) || (shown.up && shown.up.state === "failed" && !shown.again)) break;
+      const r = await DB.get("rides", id).catch(() => null);
+      if (r && await noteStatus(await getStatus(cloud()), r)) dropOut(id);
+      paintSync();
+    }
+    if (following === id) following = "";
   }
-  window.addEventListener("online", sendRides);
+  /** Where the ride is on its way: phone → sync → Garmin Connect (and Strava behind it). */
+  function paintSync() {
+    const el = $("sum-sync"), btn = $("sum-send");
+    if (!el || !shown) return;
+    const r = shown, queued = outbox().some(o => o.id === r.id), up = r.up && r.up.state;
+    const [state, text] = !cloud() ? ["", "Connect the training sync on the dashboard, and rides go to Garmin Connect and Strava by themselves."]
+      : !P.upload ? ["", "Sending rides by themselves is off (settings)."]
+      : r.again && !(syncWhy && queued) ? ["busy", "Sent again: on its way to Garmin Connect…"]
+      : up === "garmin" ? ["done", "On Garmin Connect. Strava gets it from there."]
+      : up === "watch" ? ["done", "Your watch's copy is on Garmin Connect, so this one wasn't added twice."]
+      : up === "short" ? ["done", "In the training sync. Under 5 minutes, so it isn't sent to Garmin Connect."]
+      : up === "failed" ? ["bad", `Garmin Connect didn't take it yet${r.up.error ? ` (${r.up.error})` : ""}. The next sync tries again.`]
+      : r.synced ? ["busy", "In the training sync: Garmin Connect is next."]
+      : syncWhy ? ["bad", syncWhy]
+      : queued || r.sent ? ["busy", r.sent ? "Sent. Garmin Connect has it in a minute or two, then Strava…" : "Sending to Garmin Connect…"]
+      : r.elapsed < 120 ? ["", "Under two minutes, so it stays on this phone."] : ["", "Not sent yet."];
+    el.dataset.state = state;
+    el.textContent = text;
+    btn.hidden = !cloud() || !P.upload || !(up === "failed" || (!queued && !r.synced && !r.sent && r.elapsed >= 120) || (syncWhy && !queued) || (r.sent && !r.synced && Date.now() - r.sent > RESEND));
+  }
+  $("sum-send").addEventListener("click", async () => {
+    const id = shown && shown.id, r = id && await DB.get("rides", id).catch(() => null);
+    if (!r) return;
+    r.again = shown.again = Date.now(); r.up = shown.up = null; r.synced = shown.synced = null; syncWhy = "";
+    await DB.put("rides", r).catch(() => {});
+    setOutbox([...outbox().filter(o => o.id !== id), { id, sent: 0, tries: 0 }]);
+    paintSync();
+    await sendRides();
+    followRide(id);
+  });
+  window.addEventListener("online", () => { sendRides(); sendVenue(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sendRides(); });
 
   // ── settings ────────────────────────────────────────────────────────────────────────────────────────────
@@ -2737,6 +2965,7 @@
     /** @type {HTMLSelectElement} */ ($("s-profile")).value = P.profile;
     /** @type {HTMLSelectElement} */ ($("s-trainer")).value = P.trainer; /** @type {HTMLSelectElement} */ ($("s-saver")).value = P.saver;
     /** @type {HTMLSelectElement} */ ($("s-freeride")).value = P.freeride;
+    /** @type {HTMLSelectElement} */ ($("s-autostart")).value = P.autoStart; /** @type {HTMLSelectElement} */ ($("s-autoend")).value = String(P.autoEnd);
     inp("s-weight").value = P.weight; inp("s-upload").checked = P.upload;
     paintSyncNote();
     paintUnits();
@@ -2768,7 +2997,7 @@
       autoLap: num("s-autolap", P.autoLap), voice: inp("s-voice").checked, autoPause: inp("s-autopause").checked, autoLock: inp("s-autolock").checked, stepLap: inp("s-steplap").checked,
       climbs: inp("s-climbs").checked, reroute: inp("s-reroute").checked, profile: /** @type {HTMLSelectElement} */ ($("s-profile")).value,
       trainer: /** @type {HTMLSelectElement} */ ($("s-trainer")).value, saver: /** @type {HTMLSelectElement} */ ($("s-saver")).value, upload: inp("s-upload").checked,
-      freeride: /** @type {HTMLSelectElement} */ ($("s-freeride")).value });
+      freeride: /** @type {HTMLSelectElement} */ ($("s-freeride")).value, autoStart: /** @type {HTMLSelectElement} */ ($("s-autostart")).value, autoEnd: +(/** @type {HTMLSelectElement} */ ($("s-autoend")).value) });
     if (P.freeride === "off") { FREE.route = null; FREE.st = null; mapFree(); }
     if (TR.kind === "Tacx FE-C") send(C.fecUser(P.weight, 9, P.wheel));
     setSaver(P.saver === "on" || (P.saver === "auto" && saver.auto));
@@ -2815,14 +3044,17 @@
   planned = dayOf(daySel.value);
   if (!S.running || !S.plan.length) { S.plan = planned && !raceSession() ? planned.steps.map(s => ({ ...s })) : raceSession() ? [] : S.plan; if (!S.running) S.intensity = 1; }
   if (S.running) { note.textContent = "Ride restored after a reload — tap Resume."; startGps(); await restoreSamples(); }
+  // GPS warmed up before Start when it's already allowed, so the first mile isn't lost to the lock and "you're rolling" can tell
+  else if (P.autoStart !== "off" && navigator.permissions) navigator.permissions.query({ name: "geolocation" }).then(p => { if (p.state === "granted") startGps(); }).catch(() => {});
   const lastRoute = ls.get("fitness-ride-route");
   if (lastRoute) await useRoute(lastRoute, false).catch(() => {});
   await raceCourse().catch(() => {});
   setInterval(tick, 1000);
   if (document.fonts) document.fonts.ready.then(() => { if (NAV.route) renderAhead(true); }).catch(() => {});   // the profiles' figures, redrawn in Helvetica once it's in
+  setInterval(() => { if (outbox().length) sendRides(); }, 60e3);
   setTimeout(sendRides, 3000);   // anything waiting from an earlier ride
   show(page);
   paintLaps();
   /** @type {any} */ (window).__ride = { S, NAV, P, MAP, get rep() { return rep; }, onFix: f => { live.lastFix = f; onFix(f); }, importFiles, useRoute, live, samples: () => samples, DB,
-    TR, batt, saver, sendRides, outbox, reroute, paceNow, wx, offerGo, routeTo, findGhosts, FREE, windNow, heights, graphMemo, raceCourse };
+    TR, batt, saver, sendRides, outbox, reroute, paceNow, wx, offerGo, routeTo, findGhosts, FREE, windNow, heights, graphMemo, raceCourse, onRadar, conn, radar, endRide };
 })();

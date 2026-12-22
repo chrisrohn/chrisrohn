@@ -110,18 +110,52 @@ def test_only_rides_nothing_else_recorded_go_up_to_garmin(tmp_path):
             assert path.endswith(".tcx") and "<Trackpoint>" in text and "<ns3:Watts>" in text and "<LatitudeDegrees>42.73" in text
             sent.append(path)
 
-        assert rides.upload_pending(store, local_end + timedelta(hours=2), upload) == [] and not sent      # the watch may still sync
-        assert rides.upload_pending(store, local_end + timedelta(hours=7), upload) == ["Commute home · Oct 20"]
+        hour = timedelta(hours=1)
+        assert rides.uploads(store)["abc123"] == {"state": "waiting"}
+        assert rides.upload_pending(store, local_end + timedelta(minutes=2), upload, hour) == [] and not sent   # told to give the watch an hour
+        assert rides.upload_pending(store, local_end + timedelta(minutes=2), upload) == ["Commute home · Oct 20"]   # by default: at once
         assert rides.upload_pending(store, local_end + timedelta(hours=9), upload) == [] and len(sent) == 1  # once
+        assert rides.uploads(store)["abc123"]["state"] == "garmin"
 
-        rides.save(store, pack(digest("b2", start=START + timedelta(days=1))))
 
-        def refuse(path: str) -> None:
-            raise RuntimeError("409 duplicate")
+def test_a_refused_upload_says_why_and_a_resend_starts_over(tmp_path):
+    with Store(tmp_path / "f.db") as store:
+        rides.save(store, pack(digest("b2")))
+        now = datetime.fromtimestamp(START.timestamp()) + timedelta(hours=1)
 
-        for _ in range(4):
-            rides.upload_pending(store, local_end + timedelta(days=2), refuse)
-        assert json.loads(store.get("phone_up:b2")) == {"tries": 3, "error": "409 duplicate"}            # three tries, then left alone
+        def down(path: str) -> None:
+            raise RuntimeError("503 from Garmin Connect")
+
+        for _ in range(rides.MAX_TRIES + 2):
+            assert rides.upload_pending(store, now, down) == []
+        assert json.loads(store.get("phone_up:b2")) == {"tries": rides.MAX_TRIES, "error": "503 from Garmin Connect"}   # then left alone
+        assert rides.uploads(store)["b2"] == {"state": "failed", "tries": rides.MAX_TRIES, "error": "503 from Garmin Connect"}
+        rides.save(store, pack(digest("b2")))                                                                    # "Send again" on the phone
+        assert rides.uploads(store)["b2"] == {"state": "waiting"}
+
+        def twice(path: str) -> None:
+            raise RuntimeError("409 Conflict: Duplicate Activity.")
+
+        rides.upload_pending(store, now, twice)                                                                  # it was there all along
+        assert rides.uploads(store)["b2"]["state"] == "garmin"
+
+
+def test_the_upload_carries_the_laps_and_old_samples_are_let_go(tmp_path):
+    d = digest("lap1")
+    d["laps"] = [[0, 900, 7000, 1], [900, 900, 7100, 1], [1800, 900, 7000, 2]]
+    d = rides.decode(pack(d))
+    text = rides.tcx(d)
+    assert text.count("<Lap ") == 3 and text.count("<TriggerMethod>Distance") == 1
+    assert text.count("<Trackpoint>") == rides.tcx({**d, "laps": []}).count("<Trackpoint>")          # every point once
+    assert rides.tcx({**d, "laps": [["x", 1, 2, 3]]}).count("<Lap ") == 1                             # malformed: one lap
+    with Store(tmp_path / "f.db") as store:
+        rides.save(store, pack({**digest("lap1"), "laps": d["laps"]}))
+        now = datetime.fromtimestamp(START.timestamp())
+        rides.upload_pending(store, now + timedelta(hours=1), lambda path: None)
+        assert "s" in json.loads(store.get("phone_ride:lap1"))
+        rides.upload_pending(store, now + timedelta(days=40), lambda path: None)
+        assert "s" not in json.loads(store.get("phone_ride:lap1")) and store.get("stream:phone:lap1")
+        assert rides.uploads(store)["lap1"]["state"] == "garmin"
 
 
 @pytest.fixture

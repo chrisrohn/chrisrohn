@@ -91,6 +91,9 @@ LIBRARY = {   # (session library, index in plan.SESSIONS[library]) → steps
     ("taper", 1): lambda: wu() + _race_starts(2, 1.5, 5, 5),
 }
 
+# heart-rate steps are the same outside: a day switched off the trainer keeps its session (plan.SESSIONS["base_outdoor"], ["late_outdoor"])
+LIBRARY |= {({"indoor": "base_outdoor", "indoor_late": "late_outdoor"}[name], i): make for (name, i), make in list(LIBRARY.items()) if name in ("indoor", "indoor_late")}
+
 
 def steps_for(key: tuple[str, int] | None, title: str, minutes: int, race_hours: float = 2.0, long_h: float = 3.0) -> list[dict]:
     """The steps for one planned day, padded with endurance riding to the planned duration."""
@@ -102,6 +105,10 @@ def steps_for(key: tuple[str, int] | None, title: str, minutes: int, race_hours:
         out = wu() + reps(3, "Race pace", 1, "thr", 2, "z2", cue=LAG) + reps(3, "Sprint 10 s", 1 / 6, "max", 2, "z1", cue="Full gas, then spin easy")
     elif title == "FTP ramp test":
         return [step("Warm-up", 10, "z1"), step("Ramp test", 20, "max", "Let the app run it; go until you can't hold the target"), step("Easy", 20, "z2")]
+    elif title == "Threshold test":
+        return [*wu(15), step("30 min all-out, even", 30, "thr", "Alone, no stops. Start a touch easy; the last 20 minutes are the test"), step("Easy", 15, "z1")]
+    elif title == "Tempo return":
+        out = wu(10) + reps(2, "Tempo", 15, "tempo", 5) + cd()
     elif title == "Recovery-week tune-up":
         out = wu() + reps(3, "Sweet spot", 5, "ss", 5) + cd()
     elif title == "Recovery spin":

@@ -13,14 +13,14 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from fitness import bike, feel, fuel, power, raceday, streams
+from fitness import bike, feel, fuel, power, raceday, review, streams
 from fitness import course as coursem
 from fitness import metrics as m
 from fitness import weather as wxm
 from fitness import workouts as wo
 from fitness.activities import merge
 from fitness.config import DIST_DIR, SITE_DIR, nth_weekday, race_dates, workday
-from fitness.plan import _replaced, adapt, fit, in_indoor, season
+from fitness.plan import _replaced, adapt, fit, in_indoor, light_weeks, season
 
 CHART_DAYS, SLEEP_DAYS, WEEKS = 180, 90, 16
 
@@ -34,6 +34,7 @@ def assemble(cfg: dict, days: dict[str, dict], raw_acts: list[dict], today: date
              traces: dict[str, str] | None = None, felt: dict | None = None, race_weather: dict | None = None) -> dict:
     days = {k: v for k, v in days.items() if not v.get("empty") and k <= _iso(today)}
     acts = [a for a in merge(raw_acts) if a["start"][:10] <= _iso(today)]
+    raced = race_rides(acts, cfg)
     th = m.thresholds(cfg, acts, days, today)
     if not cfg["athlete"]["lthr"] and traces:   # threshold HR learned from your hardest sustained efforts, not 89% of max
         learned = streams.lthr_from(acts, {k: json.loads(v) for k, v in traces.items()}, today, th["max_hr"])
@@ -67,6 +68,10 @@ def assemble(cfg: dict, days: dict[str, dict], raw_acts: list[dict], today: date
 
     t, y = _iso(today), _iso(today - timedelta(days=1))
     commute = m.commute_profile(acts, cfg, today)
+    # race length from your own editions, the easing back in after light weeks, and the threshold tests already ridden
+    eased_in = light_weeks(load, by_day, today)
+    cfg = {**cfg, "races": own_hours(cfg["races"], raced), "plan": {**cfg["plan"], "today": today, "ease_in": today if eased_in else None,
+                                                                 "tests_done": _tests_done(acts)}}
     cfg = {**cfg, "commute": {**cfg["commute"], "profile": commute}}   # the planner prices commutes from your own history
     # the forecast (weather.py): the planner keeps commutes and long rides off wet days, and the calls get what to wear
     route = wxm.route(acts, cfg, today)
@@ -88,6 +93,8 @@ def assemble(cfg: dict, days: dict[str, dict], raw_acts: list[dict], today: date
     monday = _iso(today - timedelta(days=today.weekday()))
     lifted = sorted({a["start"][:10] for a in acts if a["group"] == "strength" and a["start"][:10] >= monday})
     adjust["strength_done"] = len(lifted)                                 # this week's strength quota counts what's logged
+    since_lift = _iso(today - timedelta(days=56))
+    adjust["strength_recent"] = len({a["start"][:10] for a in acts if a["group"] == "strength" and a["start"][:10] >= since_lift})
     plan = season(today, state["ctl"], state["atl"], cfg, done_today=load.get(t, 0), adapt=adjust)
     # every other distance option of every race, so the page can compare "100k or 50k?" side by side
     variants = {}
@@ -101,10 +108,14 @@ def assemble(cfg: dict, days: dict[str, dict], raw_acts: list[dict], today: date
         if adjust.get("week_scale"):
             plan["adjustments"].append(f"You've ridden {adjust['week_done']} TSS since Monday, so the rest of this week is trimmed to about "
                                        f"{round(adjust['week_scale'] * 100)}% of plan: the week lands on its target instead of over it.")
+        if eased_in and plan["days"][0]["phase"] in ("base", "build"):
+            plan["adjustments"].append(f"The last two weeks came to {eased_in['ridden']} TSS against your usual {eased_in['usual']}, so the first week back is an easy one: "
+                                       "tempo instead of intervals, no test, and the build picks up from there.")
         fit_notes += _outlook(plan, variants, habits)
     plan_today = plan["days"][0] if plan else None
     ready_today = ready.get(t)
-    rec = m.recommend(ready_today, plan_today)
+    last_night = max((k for k, d in days.items() if (d.get("sleep") or {}).get("total")), default=None)
+    rec = m.recommend(ready_today, plan_today, last_night)
     # room for an extra, optional commute: this week's ridden and still-booked commutes under commute.per_week's most
     sunday = _iso(today + timedelta(days=6 - today.weekday()))
     booked = adjust["commutes_done"] + sum(1 for d in (plan["days"] if plan else []) if d["date"] <= sunday and d.get("commute"))
@@ -171,22 +182,14 @@ def assemble(cfg: dict, days: dict[str, dict], raw_acts: list[dict], today: date
 
     editions = {}
     for race in cfg["races"]:
-        match = [w.lower() for w in race.get("match", [])]
         rows_e = []
-        for a in acts:
-            day = date.fromisoformat(a["start"][:10])
-            near = not race["every"] or abs((day - nth_weekday(race["every"], day.year)).days) <= 7   # skips recon rides and watch parties
-            if match and any(w in a["name"].lower() for w in match) and near and a["group"] == "ride" and not a.get("indoor"):
-                r = by_day.get(a["start"][:10], {})
-                rows_e.append({"date": a["start"][:10], "name": a["name"], "moving_s": a["moving_s"], "elapsed_s": a.get("duration_s") or a["moving_s"],
-                               "distance_m": a["distance_m"],
-                               "elev_m": a["elev_m"], "avg_hr": a["avg_hr"], "np": a.get("np"), "ctl": r.get("ctl"), "tsb": r.get("tsb"),
-                               "speed_kph": round(a["distance_m"] / a["moving_s"] * 3.6, 1) if a["moving_s"] else None})
-        longest = {}
-        for e in rows_e:   # one edition a day: the race itself, not a ride to or from it that shares the name
-            if e["date"] not in longest or e["distance_m"] > longest[e["date"]]["distance_m"]:
-                longest[e["date"]] = e
-        editions[race["name"]] = sorted(longest.values(), key=lambda e: e["date"])
+        for a in raced.get(race["name"], []):
+            r = by_day.get(a["start"][:10], {})
+            rows_e.append({"date": a["start"][:10], "name": a["name"], "moving_s": a["moving_s"], "elapsed_s": a.get("duration_s") or a["moving_s"],
+                           "distance_m": a["distance_m"],
+                           "elev_m": a["elev_m"], "avg_hr": a["avg_hr"], "np": a.get("np"), "ctl": r.get("ctl"), "tsb": r.get("tsb"),
+                           "speed_kph": round(a["distance_m"] / a["moving_s"] * 3.6, 1) if a["moving_s"] else None})
+        editions[race["name"]] = rows_e
 
     zones = [0.0] * 5
     for a in acts:
@@ -203,15 +206,18 @@ def assemble(cfg: dict, days: dict[str, dict], raw_acts: list[dict], today: date
     ytd = [a for a in acts if a["start"][:4] == str(today.year) and a["group"] == "ride"]
     indoor = _indoor_season(acts, cfg, today)
     coverage = _coverage(days, today)
+    coach = review.review(acts, {k: json.loads(v) for k, v in (traces or {}).items()}, days, load, by_day, th, plan, variants, habits, commute, cfg, today, editions)
 
     return {
         "generated": datetime.now().isoformat(timespec="minutes"), "today": t, "athlete": th, "need_hours": need, "units": cfg["athlete"]["units"],
-        "now": {"readiness": ready_today, "recommendation": rec, "base_call": m.recommend(ready_today, None), "sleep": sleep.get(t), "form": form_now,
+        "now": {"readiness": ready_today, "recommendation": rec, "base_call": m.recommend(ready_today, None, last_night), "sleep": sleep.get(t), "form": form_now,
                 "sleep_debt": round(debt, 1) if debt is not None else None, "regularity_min": round(regularity) if regularity is not None else None,
-                "last_night": (days.get(t) or {}).get("sleep"), "weather": today_wx,
+                "last_night": (days.get(t) or {}).get("sleep"), "last_night_date": last_night, "weather": today_wx,
                 "bedtime": _bedtime(days, need, debt, plan, today, cfg, route), "personal": personal, "feel": feel_now},
         "pmc": [r for r in rows if r["date"] >= chart_from],
         "plan": plan,
+        "review": coach,
+        "venue": cfg.get("venue") or {"mode": "auto", "since": None, "days": {}, "at": 0},
         "variants": variants,
         "fit": {"habits": habits, "notes": fit_notes} if habits else None,
         "indoor": indoor,
@@ -241,6 +247,54 @@ def assemble(cfg: dict, days: dict[str, dict], raw_acts: list[dict], today: date
         "race_day": races_soon,
         "counts": {"days": len(days), "activities": len(acts), "first": _iso(first)},
     }
+
+
+def race_rides(acts: list[dict], cfg: dict) -> dict[str, list[dict]]:
+    """Your past editions of each configured race, oldest first, each marked `race` (an hour raced teaches threshold
+    heart rate, streams.lthr_from). One a year, the longest ride with the race's name in it within a week of its
+    date: not the recon the weekend before, nor the spin to the start that shares the name."""
+    out = {}
+    for race in cfg["races"]:
+        match = [w.lower() for w in race.get("match", [])]
+        best: dict[str, dict] = {}
+        for a in acts:
+            day = date.fromisoformat(a["start"][:10])
+            near = not race["every"] or abs((day - nth_weekday(race["every"], day.year)).days) <= 7
+            if match and any(w in (a["name"] or "").lower() for w in match) and near and a["group"] == "ride" and not a.get("indoor"):
+                y = a["start"][:4] if race["every"] else a["start"][:10]
+                if y not in best or a["distance_m"] > best[y]["distance_m"]:
+                    best[y] = a
+        out[race["name"]] = [best[y] for y in sorted(best)]
+        for a in out[race["name"]]:
+            a["race"] = True
+    return out
+
+
+def own_hours(races: list[dict], raced: dict[str, list[dict]]) -> list[dict]:
+    """Each distance option's expected hours from your own finishes: the median of the last three editions, scaled to the
+    option's length (Riegel's exponent, 1.06, when the length differs a lot). The configured hours stand without one."""
+    out = []
+    for race in races:
+        eds = [(a["distance_m"] / 1000, (a.get("duration_s") or a["moving_s"]) / 3600) for a in raced.get(race["name"], []) if a["distance_m"] and a["moving_s"]][-3:]
+        opts = {}
+        for k, o in race["options"].items():
+            ratios = [(o["km"] / km, h) for km, h in eds if o["km"]]
+            near = [h * r for r, h in ratios if 0.7 <= r <= 1.3]
+            hours = near or [h * r ** 1.06 for r, h in ratios if 0.4 <= r <= 2.5]
+            opts[k] = {**o, "hours": round(statistics.median(hours), 2), "hours_from": len(hours)} if hours else o
+        out.append({**race, "options": opts})
+    return out
+
+
+def _tests_done(acts: list[dict]) -> list[str]:
+    """The trainer season's threshold tests already ridden ("2026-open", "2026-late"; plan._session), found by name: Zwift's
+    "Ramp Test" / "FTP Test", MyWoosh's, and ride mode's own "FTP ramp test" and "Threshold test"."""
+    out = set()
+    for a in acts:
+        mm = int(a["start"][5:7])
+        if a["group"] == "ride" and mm in (12, 1, 2) and re.search(r"\bramp\b|\b(ftp|threshold|20.?min)\W+(ramp )?test", a["name"] or "", re.I):
+            out.add(f"{int(a['start'][:4]) - (mm < 7)}-{'late' if mm == 2 else 'open'}")
+    return sorted(out)
 
 
 def race_forecasts(store, cfg: dict, today: date, now: datetime, get=None) -> dict[str, dict]:
@@ -626,7 +680,8 @@ def ride_config(cfg: dict, th: dict, plan: dict | None, wx: wxm.Wx | None = None
                                 wo.step("Easy", 1.5, "z1"), wo.step("Race effort", 0.5, "race", "Start-line speed"), wo.step("Easy, then to the corral", 5.5, "z1", "A gel 10 minutes before the gun")]},
                      {k: d[k] for k in ("date", "title", "session", "minutes", "load", "indoor")} | {"steps": [], "race": True}]
         elif d.get("steps") is not None:
-            days.append({k: d[k] for k in ("date", "title", "session", "minutes", "load", "indoor", "steps")})
+            days.append({k: d[k] for k in ("date", "title", "session", "minutes", "load", "indoor", "steps", "trainer_season")}
+                        | ({"other": {k: d["other"][k] for k in ("title", "session", "minutes", "indoor", "steps")}} if d.get("other") else {}))
     if plan and rec:
         days = _eased(days, rec, plan["days"][0] if plan["days"] else None)
     prof = cfg["commute"].get("profile")
@@ -729,11 +784,11 @@ def _eased(days: list[dict], rec: dict, plan_today: dict | None) -> list[dict]:
             out.append({**d, "title": f"{d['title']} (easy)", "steps": steps, "load": round(mins * (25 if zone == "z1" else 45) / 60), "check": d.get("check"), "eased": why})
         elif rec["level"] == "rest":
             m_ = min(30, mins)
-            out.append({**d, "title": "Recovery spin (optional)", "minutes": m_, "load": round(m_ * 25 / 60), "eased": why,
+            out.append({**d, "other": None, "title": "Recovery spin (optional)", "minutes": m_, "load": round(m_ * 25 / 60), "eased": why,
                         "steps": [wo.step("Recovery spin", m_, "z1", "Legs turning, nothing more — or take the day off")]})
         else:
             m_ = max(45, min(75, mins))
-            out.append({**d, "title": "Endurance (eased)", "minutes": m_, "load": round(m_ * 45 / 60), "eased": why,
+            out.append({**d, "other": None, "title": "Endurance (eased)", "minutes": m_, "load": round(m_ * 45 / 60), "eased": why,
                         "steps": wo.wu(10) + [wo.step("Endurance", m_ - 15, "z2", "Steady, conversational")] + wo.cd(5)})
     return out
 

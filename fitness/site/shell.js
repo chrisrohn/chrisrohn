@@ -106,7 +106,7 @@
     return valid(d) ? adopt(d) : null;
   }
   const timeout = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error("GitHub is slow to answer: showing this device's copy"); })]);
-  const problems = st => !st ? [] : [st.garmin && st.garmin.error && `Garmin: ${st.garmin.error}`, st.strava && st.strava.error && `Strava: ${st.strava.error}`, st.feel && st.feel.error && `Check-in: ${st.feel.error}`, st.ride && st.ride.error && `Ride: ${st.ride.error}`, st.error && `Build: ${st.error}`].filter(Boolean);
+  const problems = st => !st ? [] : [st.garmin && st.garmin.error && `Garmin: ${st.garmin.error}`, st.strava && st.strava.error && `Strava: ${st.strava.error}`, st.feel && st.feel.error && `Check-in: ${st.feel.error}`, st.ride && st.ride.error && `Ride: ${st.ride.error}`, st.venue && st.venue.error && `Trainer / outside: ${st.venue.error}`, st.error && `Build: ${st.error}`].filter(Boolean);
 
   async function load() {
     const raw = ($("data") || { textContent: "" }).textContent.trim();
@@ -300,7 +300,7 @@
       e.preventDefault();
       if (dlg) dlg.close();
       ask("Remove from this device?", "The dashboard data, check-ins and ride ratings on this phone are deleted. Anything already sent to your sync stays there.", "Remove", { danger: true })
-        .then(ok => { if (ok) { for (const k of ["fitness-dashboard", "fitness-ride-config", "fitness-checkin", "fitness-rpe", "fitness-feel-sent", "fitness-feel-pending"]) ls.set(k, null); location.reload(); } else if (dlg) dlg.showModal(); });   // back as it was left, typing and all
+        .then(ok => { if (ok) { for (const k of ["fitness-dashboard", "fitness-ride-config", "fitness-checkin", "fitness-rpe", "fitness-feel-sent", "fitness-feel-pending", "fitness-venue", "fitness-venue-pending"]) ls.set(k, null); location.reload(); } else if (dlg) dlg.showModal(); });   // back as it was left, typing and all
     }
   });
   // the morning check-in and ride ratings (app.js): a quiet "service" run takes them to the sync, so the next build's
@@ -317,6 +317,18 @@
       ls.set("fitness-feel-pending", JSON.stringify({ code, sent }));
     }
   }
+  // the Trainer / Outside switch (common.js venue): the same quiet run; kept and sent at the next open when it can't go now
+  async function sendVenue(code) {
+    const c = cloud();
+    ls.set("fitness-venue-pending", code);
+    if (!c) return;
+    try {
+      await gh(c, `/actions/workflows/${WORKFLOW}/dispatches`, { method: "POST", body: { ref: c.branch || "main", inputs: { action: "service", code } }, what: "save where you're riding" });
+      ls.set("fitness-venue-pending", null);
+      if (!busy) { barHTML(`<span role="status">Saved to your sync: the next build plans around it.</span>`); setTimeout(() => { if (!busy && barArgs) databar(...barArgs); }, 4000); }
+    } catch { /* it stays pending */ }
+  }
+  document.addEventListener("fitness-venue", e => { const d = /** @type {CustomEvent} */ (e).detail || {}; if (d.code) sendVenue(d.code); });
   document.addEventListener("fitness-feel", e => { const d = /** @type {CustomEvent} */ (e).detail || {}; if (d.code) sendFeel(d.code, d.sent); });
   // Silca's numbers for a surface: a "service" run stores them with today's weight, so the app knows when to recalculate
   document.addEventListener("submit", e => {
@@ -448,5 +460,7 @@
     else if (strava) job("connect-strava", "Connecting Strava", { code: strava.code });
     else if (got && got.source === "cloud" && !cloudProblem) autoSync(status);
     try { const p = JSON.parse(ls.get("fitness-feel-pending") || "null"); if (p && p.code && navigator.onLine) sendFeel(p.code, p.sent); } catch { /* none */ }
+    const where = ls.get("fitness-venue-pending");
+    if (where && where.startsWith("venue:") && navigator.onLine) sendVenue(where);
   });
 })();

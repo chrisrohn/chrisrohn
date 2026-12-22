@@ -245,7 +245,12 @@ window.startDashboard = D => {
     }
     return D.plan;
   };
-  let plan = activePlan();
+  // Trainer or outside (common.js venue): the switch turns each day to the version it's ridden as, at once
+  const VEN = /** @type {any} */ (self).FitnessUI.venue;
+  const today0 = () => D.plan && D.plan.days[0];
+  let venue = VEN.read(D.venue, today0());
+  const ridden = p => (p ? { ...p, days: p.days.map(d => VEN.apply(d, venue)) } : p);
+  let plan = ridden(activePlan());
   // mirrors metrics.recommend: the plan's session is the default, readiness can only make it easier
   const todayCall = day => {
     const base = now.base_call;
@@ -543,7 +548,7 @@ window.startDashboard = D => {
   // the tabs: Today, Plan, Fuel, Body, Ride. A bar at the bottom on a phone (where the thumb is), along the top on a
   // wide screen. Every old section link (#season, #bike…) still lands on the right tab, and the tab survives a reload.
   const TABS = [["today", "Today"], ["plan", "Plan"], ["fuel", "Fuel"], ["body", "Body"], ["ride", "Ride"]];
-  const HOME = { today: "today", plan: "plan", week: "plan", race: "plan", season: "plan", fuel: "fuel", kitchen: "fuel", body: "body", numbers: "body",
+  const HOME = { today: "today", plan: "plan", week: "plan", review: "plan", race: "plan", season: "plan", fuel: "fuel", kitchen: "fuel", body: "body", numbers: "body",
     load: "body", sleep: "body", recovery: "body", insights: "body", device: "body", "phone-app": "body", ride: "ride", training: "ride", bike: "ride" };
   const ss = { get(k) { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k, v) { try { sessionStorage.setItem(k, v); } catch { /* private mode */ } } };
   function tabs() {
@@ -598,6 +603,8 @@ window.startDashboard = D => {
   function overnightBlock() {
     if (now.last_night || D.today !== isoToday()) return "";
     const sync = document.querySelector("[data-action=sync]") ? ` <button type="button" class="chip" data-action="sync">Sync now</button>` : "";
+    const last = now.last_night_date, quiet = last ? Math.round((asDate(D.today).getTime() - asDate(last).getTime()) / 864e5) : 0;
+    if (quiet >= 4) return `<p class="overnight"><span class="label">No watch data for ${quiet} days</span> The last night here is ${fmtD(last)}, so nothing overnight can ease a hard day: the check-in above does that job. Wear the watch to bed, open Garmin Connect in the morning, and readiness is back within days.${sync}</p>`;
     return `<p class="overnight"><span class="label">Last night isn't in yet</span> Open Garmin Connect so the watch syncs its sleep, then sync here; the call above uses yesterday's numbers until then.${sync}</p>`;
   }
 
@@ -623,15 +630,42 @@ window.startDashboard = D => {
       ${kit ? `<p><b>Wear:</b> ${esc(kit)}</p>` : ""}${extra.map(x => `<p>${esc(x)}</p>`).join("")}</div>`;
   }
 
+  const WHERE = { in: "On the trainer", out: "Outside" };
+  /** One day's own switch, on every ride that can go either way. */
+  const flipBtn = d => (d && d.other ? `<button type="button" class="chip" data-venue-day="${esc(d.date)}" data-where="${d.indoor ? "out" : "in"}">${d.indoor ? "Ride it outside" : "Ride it on the trainer"}</button>` : "");
+  /** The season's switch: by the calendar, all on the trainer, or all outside. */
+  function venueBlock() {
+    if (!plan || !plan.days.some(d => d.other)) return "";
+    const cal = plan.days[0].trainer_season ? "trainer" : "outside", own = plan.days.filter(d => venue.days[d.date]).length;
+    return `<div class="venue"><span class="label" id="venue-k">Riding</span>
+      <div class="seg" role="group" aria-labelledby="venue-k">${[["auto", `By season (${cal})`], ["in", "Trainer"], ["out", "Outside"]].map(([k, t]) => `<button type="button" class="chip" data-venue="${k}" aria-pressed="${venue.mode === k}">${t}</button>`).join("")}</div>
+      <p class="sub">${venue.mode === "auto" ? `On the trainer from December to February, outside the rest of the year.` : `${WHERE[venue.mode]} until the ${cal === "trainer" ? "trainer season ends" : "trainer season starts"}.`} One day can differ: open it below.${own ? ` ${own} day${own === 1 ? " is" : "s are"} set on ${own === 1 ? "its" : "their"} own.` : ""}</p></div>`;
+  }
+  document.addEventListener("click", e => {
+    const b = e.target instanceof Element ? /** @type {HTMLElement | null} */ (e.target.closest("[data-venue], [data-venue-day]")) : null;
+    if (!b) return;
+    const { venue: mode, venueDay: day, where } = b.dataset, open = b.closest("details[data-day]");
+    venue = VEN.set(day ? { day, where } : { mode }, isoToday(), D.venue, today0());
+    plan = ridden(activePlan());
+    render();
+    const again = /** @type {HTMLElement | null} */ (document.querySelector(day ? `${open ? ".week-ahead " : "#today "}[data-venue-day="${day}"]` : `[data-venue="${mode}"]`));
+    if (open && again) { const det = again.closest("details"); if (det) det.open = true; }
+    if (again) again.focus({ preventScroll: true });
+    ls.set("fitness-venue-pending", VEN.code(venue));   // kept even if the app is closed before it's sent
+    clearTimeout(venueTimer);   // a few taps, one run
+    venueTimer = window.setTimeout(() => document.dispatchEvent(new CustomEvent("fitness-venue", { detail: { code: VEN.code(venue) } })), 4000);
+  });
+  let venueTimer = 0;
+
   // the next seven days at a glance: tap a day for the session and its Plan B (it reshuffles at each sync)
   function weekBlock() {
     if (!plan) return "";
     const week = plan.days.slice(0, 7);
     const hours = week.reduce((a, d) => a + (d.minutes || 0), 0) / 60, commutes = week.filter(d => d.commute).length, lifts = week.filter(d => d.strength).length;
-    return `<div class="week-ahead"><span class="label">The next 7 days · ${hours.toFixed(1)} h${commutes ? ` · ${commutes} commute${commutes === 1 ? "" : "s"}` : ""}${lifts ? ` · ${lifts} strength` : ""}</span>
-      <ol>${week.map((d, i) => `<li class="${esc(d.level)}${i === 0 ? " today" : ""}"><details><summary><span class="dow">${i === 0 ? "Today" : DOW[asDate(d.date).getDay()]}</span><i aria-hidden="true"></i><span class="sr">${esc(LEVEL[d.level] || d.level)}: </span>
-        <span class="what"><b>${esc(d.title)}</b>${d.minutes ? ` · ${dur(d.minutes * 60)}` : ""}${d.strength ? " · + strength" : ""}</span>${wxChip(d.wx)}</summary>
-        <p class="sub">${esc(d.session)}</p>${d.strength ? `<p class="sub"><b>+ ${esc(d.strength.title)} · ${d.strength.minutes} min:</b> ${esc(d.strength.detail)}</p>` : ""}${d.alt ? `<p class="sub"><b>Plan B:</b> ${esc(d.alt)}</p>` : ""}${d.indoor && d.steps && d.steps.length ? `<p><button type="button" class="chip" data-zwo="${esc(d.date)}">Zwift / MyWoosh file (.zwo)</button></p>` : ""}</details></li>`).join("")}</ol>
+    return `${venueBlock()}<div class="week-ahead"><span class="label">The next 7 days · ${hours.toFixed(1)} h${commutes ? ` · ${commutes} commute${commutes === 1 ? "" : "s"}` : ""}${lifts ? ` · ${lifts} strength` : ""}</span>
+      <ol>${week.map((d, i) => `<li class="${esc(d.level)}${i === 0 ? " today" : ""}"><details data-day="${esc(d.date)}"><summary><span class="dow">${i === 0 ? "Today" : DOW[asDate(d.date).getDay()]}</span><i aria-hidden="true"></i><span class="sr">${esc(LEVEL[d.level] || d.level)}: </span>
+        <span class="what"><b>${esc(d.title)}</b>${d.minutes ? ` · ${dur(d.minutes * 60)}` : ""}${d.strength ? " · + strength" : ""}${d.other && d.switched ? ` · ${d.indoor ? "trainer" : "outside"}` : ""}</span>${wxChip(d.wx)}</summary>
+        <p class="sub">${esc(d.session)}</p>${d.strength ? `<p class="sub"><b>+ ${esc(d.strength.title)} · ${d.strength.minutes} min:</b> ${esc(d.strength.detail)}</p>` : ""}${d.alt ? `<p class="sub"><b>Plan B:</b> ${esc(d.alt)}</p>` : ""}${d.other || (d.indoor && d.steps && d.steps.length) ? `<p>${flipBtn(d)}${d.indoor && d.steps && d.steps.length ? ` <button type="button" class="chip" data-zwo="${esc(d.date)}">Zwift / MyWoosh file (.zwo)</button>` : ""}</p>` : ""}</details></li>`).join("")}</ol>
       <p class="sub">Rebuilt at every sync from what you actually rode, slept and recovered: a missed day moves, a good week grows.</p></div>`;
   }
 
@@ -739,6 +773,17 @@ window.startDashboard = D => {
       <h3>Buy</h3>${list(K.buy)}
       <h3>Check you have</h3>${list(K.check)}
       <h3>Prep</h3><ul class="plain">${K.prep.map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>`;
+  }
+
+  // the coach's review: the whole of the training against what the race asks, worst first (fitness/review.py)
+  function reviewHTML() {
+    const R = D.review;
+    if (!R || !R.items || !R.items.length) return "";
+    const TAG = { good: ["good", "On track"], watch: ["warn", "Watch"], fix: ["bad", "Fix"] };
+    return `<section id="review" class="card"><div class="head"><h2>Coach's review</h2><span class="sub">${R.good} of ${R.of} on track</span></div>
+      <p><b>${esc(R.headline)}</b></p>
+      <ul class="plain review">${R.items.map(x => `<li><div class="row"><b>${esc(x.title)}</b><span class="tag ${(TAG[x.state] || TAG.watch)[0]}">${(TAG[x.state] || TAG.watch)[1]}</span></div><span class="sub">${esc(x.text)}</span></li>`).join("")}</ul>
+      <p class="sub">From everything you've done, at every sync. The plan already allows for it; this is the reasoning.</p></section>`;
   }
 
   // how the plan is fitted to the riding you actually do (fitness/plan.py fit, from the last 12 weeks)
@@ -889,6 +934,7 @@ window.startDashboard = D => {
         ${rpeBlock()}
         ${strengthLine(pToday, rec)}
         ${planB(pToday, rec, rd)}
+        ${pToday && pToday.other && rec.level !== "rest" ? `<p class="flip">${flipBtn(pToday)}</p>` : ""}
         ${overnightBlock()}
         ${weatherBlock()}
         ${bedBlock()}
@@ -988,7 +1034,7 @@ window.startDashboard = D => {
     // five tabs: the day at a glance, then the plan, food, body and riding, each one tap away
     const panels = {
       today: todaySec,
-      plan: `<section id="week" class="card"><div class="head"><h2>This week</h2></div>${adjustedBlock()}${weekBlock()}</section>${raceHTML()}${seasonHTML()}`,
+      plan: `<section id="week" class="card"><div class="head"><h2>This week</h2></div>${adjustedBlock()}${weekBlock()}</section>${reviewHTML()}${raceHTML()}${seasonHTML()}`,
       fuel: `<section id="fuel" class="card"><div class="head"><h2>Fuel</h2></div>${fuelBlock(true) || `<p class="empty">The fuel plan needs the season plan (a race in config.toml).</p>`}</section>`,
       body: bodyTop + load + sleepSec + recovery + insights + device + phone,
       ride: `<section id="ride-mode" class="card ride-cta"><div class="head"><h2>Ride</h2></div><p><a class="chip big-chip primary" href="${esc(D.ride_href || "ride.html")}">Open ride mode</a> <span class="sub">Live heart rate, today's session as timed steps, the weather on your line.</span></p></section>`
@@ -1186,7 +1232,7 @@ window.startDashboard = D => {
     const b = e.target instanceof Element ? e.target.closest("button.opt") : null;
     if (!b) return;
     ls.set(`fitness-option:${b.dataset.race}`, b.dataset.opt);
-    plan = activePlan();
+    plan = ridden(activePlan());
     const y = window.scrollY;
     render();
     window.scrollTo(0, y);
