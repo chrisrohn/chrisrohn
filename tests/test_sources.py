@@ -414,6 +414,29 @@ def test_rss_feeds_fetch_in_parallel_but_keep_order(monkeypatch):
     assert all(HEALTH[f"Blog {n}"]["kept"] == 1 for n in (1, 2, 3))
 
 
+def test_bandcamp_daily_is_read_by_name_and_its_reviews_are_albums(monkeypatch):
+    """Its bot check answers a pretend browser with a page and HTTP 200, so the feed read "no entries" for weeks."""
+    from discovery.sources import HEALTH, rss
+
+    def post(title, category):
+        return f"<item><title>{title}</title><link>https://daily/x</link><category>{category}</category><pubDate>{TODAY.strftime('%a, %d %b %Y 10:00:00 GMT')}</pubDate></item>"
+
+    body = '<?xml version="1.0"?><rss><channel><title>Bandcamp Updates</title>' + "".join([
+        post("Jungle, “Heavy Debt”", "Album of the Day"), post("Various Artists, “Township Soul”", "Album of the Day"),
+        post("On “All Ages,” Lorenzo Senni Relives His Punk-Rock Past", "Features"), post("The Best Jazz of 2026", "Best of 2026")]) + "</channel></rss>"
+
+    class Http:
+        def get(self, url, *, headers, **kw):
+            return body if headers["User-Agent"] == util.USER_AGENT else "<!DOCTYPE html><html><head><title>Client Challenge</title></head></html>"
+
+    cfg = _cfg(); feed = next(f for f in cfg["sources"]["rss"]["feeds"] if f["name"] == "Bandcamp Daily")
+    cfg["sources"]["rss"]["feeds"] = [feed, {"name": "Posing", "url": feed["url"]}]
+    out = rss.fetch(cfg, PROFILE, Http())
+    assert [(i.artist, i.title, i.kind, i.release) for i in out] == [("Jungle", "Heavy Debt", "release", "Heavy Debt")]
+    assert HEALTH["Bandcamp Daily"]["ok"] is True and HEALTH["Bandcamp Daily"]["entries"] == 4
+    assert HEALTH["Posing"]["ok"] is False and "Client Challenge" in HEALTH["Posing"]["error"]
+
+
 # ---------------------------------------------------------------- KEXP paging
 
 

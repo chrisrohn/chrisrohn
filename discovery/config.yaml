@@ -366,7 +366,9 @@ sources:
       # - { name: "The FADER", url: "https://www.thefader.com/rss.xml" }                # 404 (2026-09-05): feed moved
       # --- radio + curated ---
       # - { name: "KEXP Song of the Day", url: "https://www.kexp.org/podcasts/song-of-the-day/feed.xml" }   # 410 Gone: podcast retired
-      - { name: "Bandcamp Daily", url: "https://daily.bandcamp.com/feed" }
+      # its bot check stops readers that pose as a browser (HTTP 200 and a "Client Challenge" page) and lets ours in by name;
+      # its Album of the Day posts are records, not songs
+      - { name: "Bandcamp Daily", url: "https://daily.bandcamp.com/feed", agent: own, albums: "Album of the Day" }
       # - { name: "Hype Machine Popular", url: "https://hypem.com/feed/popular/1/feed.xml" }   # 1 entry, never a track (2026-09-05)
       # - { name: "Hype Machine Latest", url: "https://hypem.com/feed/latest/all/1/feed.xml" }  # 1 entry, never a track (2026-09-05)
   spotify:

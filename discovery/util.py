@@ -420,6 +420,7 @@ def parse_artist_title(text: str) -> tuple[str, str] | None:
         return None
     a, tt = m.group("a").strip(), m.group("t").strip()
     a = re.sub(r"\s*(share|premiere|release|drop|announce|unveil)s?\b.*$", "", a, flags=re.I).strip()
+    a = a.rstrip(" ,")                         # 'Shane Butler, “Heavy Debt”': the comma is the headline's
     if not a or not tt or len(a) > 60 or len(tt) > 120:
         return None
     return a, tt
