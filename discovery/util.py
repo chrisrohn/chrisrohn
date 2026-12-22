@@ -420,6 +420,7 @@ def parse_artist_title(text: str) -> tuple[str, str] | None:
         return None
     a, tt = m.group("a").strip(), m.group("t").strip()
     a = re.sub(r"\s*(share|premiere|release|drop|announce|unveil)s?\b.*$", "", a, flags=re.I).strip()
+    a = a.rstrip(" ,")                         # 'Shane Butler, “Heavy Debt”': the comma is the headline's
     if not a or not tt or len(a) > 60 or len(tt) > 120:
         return None
     return a, tt
@@ -441,7 +442,7 @@ class Http:
             "api.listenbrainz.org": 1.05,        # ListenBrainz allows one call a second per client
             "labs.api.listenbrainz.org": 1.05,
             "ws.audioscrobbler.com": 0.25,
-            "api.deezer.com": 0.25,
+            "api.deezer.com": 0.15,              # Deezer allows 50 requests in 5 seconds
             "bandcamp.com": 1.0,
             "itunes.apple.com": 3.2,   # ~20 requests/minute
             "api.discogs.com": 1.1,    # 60 requests/minute with a token
@@ -507,10 +508,9 @@ class Http:
         for this URL and, on 304 Not Modified, return the body stored with them (data/cache/feed_etags.json, bodies
         capped at ETAG_BODY_MAX so the file stays small)."""
         key = self._cache_key(method, url, params, json_body)
-        if cache and key in self.cache:
-            entry = self.cache[key]
-            if utcnow() - datetime.fromisoformat(entry["at"]) < self.ttl:
-                return entry["data"]
+        entry = self.cache.get(key) if cache else None      # one read: another source's save() may be pruning the map
+        if entry and utcnow() - datetime.fromisoformat(entry["at"]) < self.ttl:
+            return entry["data"]
         prior: dict | None = None
         if conditional and not as_json and method.upper() == "GET":
             prior = self._etag_store().get(url)

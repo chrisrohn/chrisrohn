@@ -7,14 +7,19 @@
     (compilations and sped-up / slowed / nightcore / karaoke / tribute / 8-bit knock-offs are skipped)
 
 Artist ids are cached in data/cache/deezer_artists.json (schema ID_CACHE_VERSION): name → id, or {"miss": date} for a
-name Deezer did not know, retried after util.NEGATIVE_CACHE_DAYS. Look-back: `sources.deezer.days`, else
+name Deezer did not know, retried after util.NEGATIVE_CACHE_DAYS. The artists are asked `workers` at a time, inside
+Deezer's limit of 50 requests in 5 seconds; over it Deezer answers 200 with an error in the body, which is waited out
+(`_get`) and never taken for "no such artist" or "no albums". Look-back: `sources.deezer.days`, else
 listenbrainz_fresh.days, else 10 — for the editorial feeds; the artists' albums reach back to `backfill.years`
 (util.backfill_since) when that is further.
 """
 from __future__ import annotations
 
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from typing import Any
 
 from ..models import Item
 from ..profile import ranked_artists
@@ -23,6 +28,8 @@ from ..util import CACHE_DIR, Http, backfill_since, log, miss_expired, miss_row,
 API = "https://api.deezer.com"
 ID_CACHE = CACHE_DIR / "deezer_artists.json"
 ID_CACHE_VERSION = 2   # 1: name → id | null (a miss cached for good); 2: misses are {"miss": date}
+QUOTA_WAIT = 5.0       # seconds: the window Deezer counts requests in
+BUSY = (4, 700)        # its error codes for "over the quota" and "service busy"; any other is final (an id that is gone)
 KNOCKOFF = re.compile(r"sped.?up|slowed|nightcore|karaoke|tribute|8.?bit", re.I)
 
 
@@ -34,6 +41,21 @@ def _migrate_ids(data: dict, old: int) -> dict | None:
     return {k: (v if v else miss_row(today)) for k, v in data.items()}
 
 
+def _get(http: Http, url: str, params: dict) -> dict[str, Any]:
+    """A Deezer answer. An error comes as HTTP 200 with {"error": {"code": ...}}: over the quota it is asked again after
+    the window, past the response cache (which has just kept the error); one that stays, or any other, is raised."""
+    data = http.get(url, params=params)
+    for _ in range(2):
+        error = data.get("error") if isinstance(data, dict) else None
+        if not isinstance(error, dict) or error.get("code") not in BUSY:
+            break
+        time.sleep(QUOTA_WAIT)
+        data = http.get(url, params=params, cache=False)
+    if not isinstance(data, dict) or data.get("error"):
+        raise RuntimeError(f"deezer: {data.get('error') if isinstance(data, dict) else 'unexpected answer'}")
+    return data
+
+
 def _artist_id(http: Http, name: str, cache: dict) -> int | None:
     n = norm(name)
     row = cache.get(n)
@@ -42,7 +64,7 @@ def _artist_id(http: Http, name: str, cache: dict) -> int | None:
     if row is not None and not miss_expired(row):
         return None
     try:
-        data = http.get(f"{API}/search/artist", params={"q": name, "limit": 3})
+        data = _get(http, f"{API}/search/artist", {"q": name, "limit": 3})
     except Exception as exc:  # noqa: BLE001
         log.debug("deezer search %s: %s", name, exc)
         return None
@@ -58,7 +80,7 @@ def _artist_id(http: Http, name: str, cache: dict) -> int | None:
 def _albums(http: Http, aid: int, artist_name: str, since: date, tags: list[str], via: str) -> list[Item]:
     out: list[Item] = []
     try:
-        data = http.get(f"{API}/artist/{aid}/albums", params={"limit": 15})
+        data = _get(http, f"{API}/artist/{aid}/albums", {"limit": 15})
     except Exception as exc:  # noqa: BLE001
         log.debug("deezer albums %s: %s", aid, exc)
         return out
@@ -95,18 +117,29 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
     ranked = ranked_artists(profile, scfg.get("kinds") or ("direct",), int(scfg.get("top_artists", 150)))
     related_n = int(scfg.get("related_per_artist", 0))
     seen_ids: set[int] = set()
-    for n, e in enumerate(ranked):
-        if getattr(http, "deadline", None) and http.deadline.expired:
-            log.warning("deezer: time budget spent after %d of %d artists; the editorial feeds still run", n, len(ranked))
-            break
-        aid = _artist_id(http, e["name"], cache)
-        if not aid or aid in seen_ids:
-            continue
-        seen_ids.add(aid)
-        out.extend(_albums(http, aid, e["name"], artists_since, [], "deezer"))
-        if related_n:
+    watched: list[tuple[int, str]] = []
+    workers = max(1, int(scfg.get("workers", 1) or 1))
+    done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while done < len(ranked):
+            if getattr(http, "deadline", None) and http.deadline.expired:
+                log.warning("deezer: time budget spent after %d of %d artists; the editorial feeds still run", done, len(ranked))
+                break
+            part = ranked[done:done + workers * 5]
+            done += len(part)
+            todo: list[tuple[int, str]] = []
+            for e, aid in zip(part, pool.map(lambda e: _artist_id(http, e["name"], cache), part), strict=True):
+                if aid and aid not in seen_ids:
+                    seen_ids.add(aid)
+                    todo.append((aid, e["name"]))
+            for got in pool.map(lambda t: _albums(http, t[0], t[1], artists_since, [], "deezer"), todo):
+                out.extend(got)
+            watched.extend(todo)
+    log.info("deezer: %d of %d artists checked (%d on Deezer), %d releases", done, len(ranked), len(watched), len(out))
+    if related_n:
+        for aid, _name in watched:
             try:
-                rel = http.get(f"{API}/artist/{aid}/related", params={"limit": related_n})
+                rel = _get(http, f"{API}/artist/{aid}/related", {"limit": related_n})
             except Exception:  # noqa: BLE001
                 rel = {}
             for ra in rel.get("data") or []:
@@ -119,7 +152,7 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
 
     for gid in scfg.get("editorial_genres") or []:
         try:
-            data = http.get(f"{API}/editorial/{gid}/releases", params={"limit": 100})
+            data = _get(http, f"{API}/editorial/{gid}/releases", {"limit": 100})
         except Exception as exc:  # noqa: BLE001
             log.warning("deezer editorial %s: %s", gid, exc)
             continue

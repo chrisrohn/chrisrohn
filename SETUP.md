@@ -499,15 +499,12 @@ All in `discovery/config.yaml → sources`, each with an `enabled` switch. Per-f
 | `ytmusic_artists` | singles/albums of your profile artists straight from YouTube Music (the old Release Radar): the `core` acts and the ones you kept lately (`kept_acts`) on every run, `top_artists` of the rest in turn | nothing |
 | `kept_releases` | the other songs of every album and EP you kept a song from in the last `kept_days` | your ratings (`data/ratings.json`) |
 | `musicbrainz_artists` | release groups of your profile artists, by MusicBrainz artist id | nothing |
-| `youtube_channels` | curator / session channels via YouTube RSS, video IDs included | channel handles |
 | `bandcamp` | newest releases per Bandcamp tag | nothing |
-| `deezer` | newest albums of your profile artists + editorial new releases | nothing |
+| `deezer` | newest albums of your 1,500 strongest profile artists (`top_artists`) + editorial new releases | nothing |
 | `radio` | recent KEXP plays (API) and SomaFM channel logs, profile-matched | nothing |
-| `nts` | the tracklists of the newest episodes of NTS shows, profile-matched | show aliases |
 | `difm` | DI.FM channel play logs (AudioAddict API), profile-matched | channel keys |
-| `mixcloud` | tracklists of the newest Mixcloud uploads of radio shows (Beats In Space first), profile-matched | Mixcloud users |
 | `listenbrainz_playlists` | ListenBrainz Weekly Exploration / Weekly Jams (collaborative filtering) | a ListenBrainz username with your Last.fm history imported |
-| `rss` | 40+ blogs and radio shows; `Artist – "Song"` and `Artist shares new single "Song"` headlines become cards, news never does (`discovery/headlines.py`) | nothing |
+| `rss` | the music blogs listed in `feeds`; `Artist – "Song"` and `Artist shares new single "Song"` headlines become cards, news never does (`discovery/headlines.py`) | nothing |
 | `spotify` | off; Spotify's API is no longer viable | Premium + dev app |
 
 The three artist-watch sources (`ytmusic_artists`, `deezer`, `musicbrainz_artists`) share one pool: the profile
@@ -515,7 +512,7 @@ artists of the `kinds` each lists — `direct` (you play them), `saved` (in your
 `similar` (their neighbours on Last.fm and ListenBrainz) and `genre` (the acts Last.fm ranks highest under the
 genres you play). Since 2026-09-18 the watches cover the playlist acts (kept as well as the acts you play) and leave
 the genre acts to the tag matching (kept 5% of the time). That pool is what the feed is made of; no source watches
-record labels.
+record labels. They ask three different services, so they run side by side at the end of the fetching phase.
 
 ## Tuning
 

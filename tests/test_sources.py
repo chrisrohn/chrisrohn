@@ -25,13 +25,11 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(util, "SITE_DATA_DIR", tmp_path / "site" / "data")
     import discovery.resolve as resolve
     import discovery.sources.deezer as deezer
-    import discovery.sources.youtube_channels as yc
     import discovery.sources.ytmusic_artists as yta
 
     monkeypatch.setattr(resolve, "YT_CACHE", tmp_path / "data" / "cache" / "youtube.json")
     monkeypatch.setattr(deezer, "ID_CACHE", tmp_path / "data" / "cache" / "deezer_artists.json")
     monkeypatch.setattr(yta, "CACHE", tmp_path / "data" / "cache" / "ytmusic_artists.json")
-    monkeypatch.setattr(yc, "CACHE", tmp_path / "data" / "cache" / "yt_channels.json")
     util.ensure_dirs()
     yield tmp_path
 
@@ -79,8 +77,8 @@ def test_source_days_falls_back_to_listenbrainz_then_ten():
     assert util.source_days({"sources": {"deezer": {}}}, "deezer") == 10
     assert util.source_days({}, "nothing", 7) == 7
     live = _cfg()
-    for key, want in (("rss", 21), ("deezer", 45), ("radio", 14), ("youtube_channels", 30),
-                      ("spotify", 30), ("reddit", 7), ("nts", 14), ("apple_music", 30), ("musicbrainz_artists", 60)):
+    for key, want in (("rss", 21), ("deezer", 45), ("radio", 14), ("spotify", 30),
+                      ("apple_music", 30), ("musicbrainz_artists", 60)):
         assert util.source_days(live, key) == want, key
     # the backfill window: how far the artist-watch sources reach when the current timeframe runs thin
     assert util.backfill_years(live) == 5 and util.backfill_since(live, date(2026, 9, 8)) == date(2021, 1, 1)
@@ -140,6 +138,56 @@ def test_deezer_negative_cache_migrates_and_expires(sandbox):
     deezer.fetch(cfg, PROFILE, Recorder(route))
     assert searched == ["Roosevelt"]                                       # a month-old miss is asked again
     assert util.read_json(deezer.ID_CACHE, {})["roosevelt"] == {"miss": TODAY.isoformat()}
+
+
+def test_deezer_waits_out_its_quota_and_drops_a_dead_id(sandbox, monkeypatch):
+    """Over the limit Deezer answers 200 with an error in the body: that is no "unknown artist" (it was cached as one
+    for a month) and no act without albums. Any other error is final, and costs no waiting."""
+    from discovery.sources import deezer
+
+    waits, over = [], {"search": 1, "albums": 1}
+    monkeypatch.setattr(deezer.time, "sleep", waits.append)
+
+    def route(url, kw):
+        kind = "search" if url.endswith("/search/artist") else "albums"
+        if "/artist/2/" in url:
+            return {"error": {"type": "DataException", "message": "no data", "code": 800}}
+        if over[kind]:
+            over[kind] -= 1
+            return {"error": {"type": "Exception", "message": "Quota limit exceeded", "code": 4}}
+        assert kind != "search" or kw["params"]["q"] == "Jungle"
+        return {"data": [{"name": "Jungle", "id": 1}]} if kind == "search" else {"data": [{"title": "New EP", "record_type": "ep", "release_date": TODAY.isoformat(), "id": 5}]}
+
+    util.write_versioned(deezer.ID_CACHE, deezer.ID_CACHE_VERSION, {"roosevelt": 2})
+    cfg = _cfg(); cfg["sources"]["deezer"].update(editorial_genres=[], kinds=["direct"])
+    assert [(i.artist, i.title) for i in deezer.fetch(cfg, PROFILE, Recorder(route))] == [("Jungle", "New EP")]
+    assert util.read_versioned(deezer.ID_CACHE, deezer.ID_CACHE_VERSION, {}) == {"roosevelt": 2, "jungle": 1}
+    assert waits == [deezer.QUOTA_WAIT] * 2
+
+
+def test_the_artist_watches_run_side_by_side_and_keep_their_order(monkeypatch):
+    """Three services, three paces: together they take as long as the slowest. A watch that fails takes no other down."""
+    from discovery import sources
+    from discovery.sources import deezer, musicbrainz_artists, ytmusic_artists
+
+    together = threading.Barrier(3, timeout=5)         # nobody passes until all three have started
+
+    def watch(name, wait, fail=False):
+        def fetch(cfg, profile, http):
+            together.wait()
+            time.sleep(wait)
+            if fail:
+                raise RuntimeError("down")
+            return [Item(artist=name, title="Song")]
+        return fetch
+
+    monkeypatch.setattr(deezer, "fetch", watch("Deezer", 0.05))
+    monkeypatch.setattr(ytmusic_artists, "fetch", watch("YouTube Music", 0, fail=True))
+    monkeypatch.setattr(musicbrainz_artists, "fetch", watch("MusicBrainz", 0))
+    cfg = {"sources": {k: {"enabled": True} for k in sources.WATCHES}}
+    http = Recorder(lambda url, kw: {}); http.save = lambda: None
+    assert [i.artist for i in sources.run_sources(cfg, PROFILE, http)] == ["Deezer", "MusicBrainz"]      # the slowest is still first
+    assert sources.HEALTH["ytmusic_artists"]["ok"] is False and sources.HEALTH["musicbrainz_artists"]["ok"] is True
 
 
 def test_deezer_own_days_window_and_editorial_skips(sandbox):
@@ -338,11 +386,11 @@ def test_conditional_get_serves_the_stored_body_on_304(sandbox, monkeypatch):
     assert h3.get(url, as_json=False, cache=False) == "" and "If-None-Match" not in sent[0]
 
 
-# ---------------------------------------------------------------- rss / youtube channels: parallel, ordered, conditional
+# ---------------------------------------------------------------- rss: parallel, ordered, conditional
 
 
-def test_rss_and_channel_feeds_fetch_in_parallel_but_keep_order(monkeypatch):
-    from discovery.sources import HEALTH, rss, youtube_channels
+def test_rss_feeds_fetch_in_parallel_but_keep_order(monkeypatch):
+    from discovery.sources import HEALTH, rss
 
     def feed(artist, song, n):
         return f"""<?xml version="1.0"?><rss><channel><title>t</title><item><title>{artist} – "{song}"</title><link>https://blog/{n}</link>
@@ -356,9 +404,6 @@ def test_rss_and_channel_feeds_fetch_in_parallel_but_keep_order(monkeypatch):
             time.sleep(0.05 * (3 - n))                                    # the first feed answers last
             with self.lock:
                 self.calls.append(url)
-            if "videos.xml" in url:
-                return f"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xt/schemas/2015">
-                  <entry><yt:videoId>vid0000000{n}</yt:videoId><title>Jungle - Song {n}</title><published>{TODAY.isoformat()}T10:00:00+00:00</published></entry></feed>"""
             return feed("Jungle", f"Song {n}", n)
 
     cfg = _cfg()
@@ -368,11 +413,28 @@ def test_rss_and_channel_feeds_fetch_in_parallel_but_keep_order(monkeypatch):
     assert [i.title for i in out] == ["Song 1", "Song 2", "Song 3"] and http.calls[0].endswith("feed3")   # answered out of order, emitted in order
     assert all(HEALTH[f"Blog {n}"]["kept"] == 1 for n in (1, 2, 3))
 
-    cfg["sources"]["youtube_channels"]["channels"] = [{"name": f"Ch {n}", "channel": f"UC{'x' * 20}{n}"} for n in (1, 2, 3)]
-    out = youtube_channels.fetch(cfg, PROFILE, SlowHttp())
-    assert [i.title for i in out] == ["Song 1", "Song 2", "Song 3"] and [i.sources for i in out] == [["youtube:Ch 1"], ["youtube:Ch 2"], ["youtube:Ch 3"]]
-    assert HEALTH["youtube:Ch 2"] == {"ok": True, "entries": 1, "kept": 1, "error": None} and "yt:Ch 2" not in HEALTH
-    assert util.read_json(youtube_channels.CACHE, {}) == {"v": youtube_channels.CACHE_VERSION}
+
+def test_bandcamp_daily_is_read_by_name_and_its_reviews_are_albums(monkeypatch):
+    """Its bot check answers a pretend browser with a page and HTTP 200, so the feed read "no entries" for weeks."""
+    from discovery.sources import HEALTH, rss
+
+    def post(title, category):
+        return f"<item><title>{title}</title><link>https://daily/x</link><category>{category}</category><pubDate>{TODAY.strftime('%a, %d %b %Y 10:00:00 GMT')}</pubDate></item>"
+
+    body = '<?xml version="1.0"?><rss><channel><title>Bandcamp Updates</title>' + "".join([
+        post("Jungle, “Heavy Debt”", "Album of the Day"), post("Various Artists, “Township Soul”", "Album of the Day"),
+        post("On “All Ages,” Lorenzo Senni Relives His Punk-Rock Past", "Features"), post("The Best Jazz of 2026", "Best of 2026")]) + "</channel></rss>"
+
+    class Http:
+        def get(self, url, *, headers, **kw):
+            return body if headers["User-Agent"] == util.USER_AGENT else "<!DOCTYPE html><html><head><title>Client Challenge</title></head></html>"
+
+    cfg = _cfg(); feed = next(f for f in cfg["sources"]["rss"]["feeds"] if f["name"] == "Bandcamp Daily")
+    cfg["sources"]["rss"]["feeds"] = [feed, {"name": "Posing", "url": feed["url"]}]
+    out = rss.fetch(cfg, PROFILE, Http())
+    assert [(i.artist, i.title, i.kind, i.release) for i in out] == [("Jungle", "Heavy Debt", "release", "Heavy Debt")]
+    assert HEALTH["Bandcamp Daily"]["ok"] is True and HEALTH["Bandcamp Daily"]["entries"] == 4
+    assert HEALTH["Posing"]["ok"] is False and "Client Challenge" in HEALTH["Posing"]["error"]
 
 
 # ---------------------------------------------------------------- KEXP paging
@@ -477,35 +539,6 @@ def test_musicbrainz_artists_rotates_and_shapes_release_groups(sandbox):
     assert f"firstreleasedate:[{date(TODAY.year - 3, 1, 1).isoformat()} TO" in http2.calls[0][1]["params"]["query"]
 
 
-def test_nts_tracklists(sandbox):
-    from discovery.sources import HEALTH, nts
-
-    aired = (TODAY - timedelta(days=2)).isoformat()
-
-    def route(url, kw):
-        if url.endswith("/shows/moxie/episodes"):
-            assert kw["params"] == {"offset": 0, "limit": 2}
-            return {"results": [
-                {"episode_alias": "moxie-1st-september-2026", "name": "Moxie w/ Jungle", "broadcast": f"{aired}T13:00:00Z",
-                 "links": [{"rel": "self", "href": "https://www.nts.live/api/v2/shows/moxie/episodes/moxie-1st-september-2026"}]},
-                {"episode_alias": "moxie-old", "broadcast": "2020-01-01T13:00:00Z", "tracklist": [{"artist": "Jungle", "title": "Old Play"}]},
-            ]}
-        if url.endswith("/episodes/moxie-1st-september-2026"):
-            return {"tracklist": [{"artist": "Jungle", "title": "Keep Moving"}, {"artist": "Nobody", "title": "x"}, {"artist": "Roosevelt & Jungle", "title": "Duet"}, {"artist": "Jungle", "title": "Keep Moving"}]}
-        if url.endswith("/shows/bullion/episodes"):
-            return {"results": [{"episode_alias": "b1", "broadcast": f"{aired}T10:00:00Z", "tracklist": [{"artist": "Roosevelt", "title": "Lovers"}]}]}
-        raise RuntimeError("down")
-
-    cfg = _cfg(); cfg["sources"]["nts"]["shows"] = ["moxie", "bullion", "gone"]
-    out = nts.fetch(cfg, PROFILE, Recorder(route))
-    assert [(i.artist, i.title, i.sources[0]) for i in out] == [("Jungle", "Keep Moving", "radio:NTS moxie"), ("Roosevelt & Jungle", "Duet", "radio:NTS moxie"), ("Roosevelt", "Lovers", "radio:NTS bullion")]
-    k = out[0]
-    assert k.editorial and k.date_kind == "sighting" and k.release_date == TODAY - timedelta(days=2) and k.blurb == "Moxie w/ Jungle"
-    assert k.links == {"nts": "https://www.nts.live/shows/moxie/episodes/moxie-1st-september-2026"}
-    assert HEALTH["radio:NTS moxie"] == {"ok": True, "entries": 4, "kept": 2, "error": None}
-    assert HEALTH["radio:NTS gone"]["ok"] is False and "down" in HEALTH["radio:NTS gone"]["error"]
-
-
 def test_difm_track_history(sandbox):
     from discovery.sources import HEALTH, difm
 
@@ -547,79 +580,6 @@ def test_difm_channel_list_down_fails_every_channel(sandbox):
     cfg = _cfg(); cfg["sources"]["difm"]["channels"] = ["indiedance", "nudisco"]
     assert difm.fetch(cfg, PROFILE, Recorder(route)) == []
     assert HEALTH["radio:DI.FM indiedance"]["ok"] is False and HEALTH["radio:DI.FM nudisco"]["ok"] is False
-
-
-def test_mixcloud_tracklists(sandbox):
-    from discovery.sources import HEALTH, mixcloud
-
-    fresh = (TODAY - timedelta(days=3)).isoformat()
-
-    def route(url, kw):
-        if url == "https://api.mixcloud.com/bisradio/cloudcasts/":
-            assert kw["params"] == {"limit": 3}
-            return {"data": [
-                {"key": "/bisradio/bis-1200/", "url": "https://www.mixcloud.com/bisradio/bis-1200/", "name": "Beats In Space #1200 with Jungle", "created_time": f"{fresh}T04:00:00Z"},
-                {"key": "/bisradio/bis-1199/", "url": "https://www.mixcloud.com/bisradio/bis-1199/", "name": "BIS #1199", "created_time": f"{fresh}T03:00:00Z",
-                 "sections": [{"section_type": "track", "track": {"name": "Lovers", "artist": {"name": "Roosevelt"}}}, {"section_type": "chapter", "chapter": "Part 2"}]},
-                {"key": "/bisradio/bis-old/", "created_time": "2020-01-01T00:00:00Z", "sections": [{"section_type": "track", "track": {"name": "Old", "artist": {"name": "Jungle"}}}]},
-            ]}
-        if url == "https://api.mixcloud.com/bisradio/bis-1200/":
-            return {"sections": [], "description": "Tracklist:\n01. Jungle - Keep Moving (Caiola)\n02. Nobody - Whatever\nhttps://beatsinspace.net/playlists/1200/\nRoosevelt & Jungle – Duet\nThanks for listening!"}
-        if url == "https://api.mixcloud.com/gone/cloudcasts/":
-            raise RuntimeError("down")
-        raise AssertionError(url)
-
-    cfg = _cfg(); cfg["sources"]["mixcloud"]["shows"] = [{"name": "Beats In Space", "user": "bisradio"}, "gone"]
-    out = mixcloud.fetch(cfg, PROFILE, Recorder(route))
-    assert [(i.artist, i.title, i.sources[0]) for i in out] == [("Jungle", "Keep Moving (Caiola)", "radio:Beats In Space"), ("Roosevelt & Jungle", "Duet", "radio:Beats In Space"), ("Roosevelt", "Lovers", "radio:Beats In Space")]
-    k = out[0]
-    assert k.editorial and k.date_kind == "sighting" and k.release_date == TODAY - timedelta(days=3) and k.blurb == "Beats In Space #1200 with Jungle"
-    assert k.links == {"mixcloud": "https://www.mixcloud.com/bisradio/bis-1200/"}
-    assert HEALTH["radio:Beats In Space"] == {"ok": True, "entries": 4, "kept": 3, "error": None}
-    assert HEALTH["radio:gone"]["ok"] is False and "down" in HEALTH["radio:gone"]["error"]
-
-
-def test_mixcloud_description_lines():
-    from discovery.sources.mixcloud import description_tracks
-
-    text = "Beats In Space 1200\n1. Jungle - Keep Moving\n2) Roosevelt – Lovers [Extended]\n- Parcels — Free\n[12:30] TOPS - Petals\nsee https://beatsinspace.net/playlists/1200/ - all of it\nmail me@example.com - now\nJust a sentence with no dash\nTracklist -\n"
-    assert description_tracks(text) == [("Jungle", "Keep Moving"), ("Roosevelt", "Lovers [Extended]"), ("Parcels", "Free"), ("TOPS", "Petals")]
-    assert description_tracks(None) == []
-
-
-def test_reddit_link_posts(sandbox):
-    from discovery.sources import HEALTH, reddit
-
-    now = util.utcnow().timestamp()
-    posts = [
-        {"title": "Jungle - Keep Moving [Nu-Disco / Funk] (2026)", "url": "https://youtu.be/abc123def45", "score": 40, "created_utc": now - 3600, "permalink": "/r/indieheads/comments/1/x/"},
-        {"title": "Roosevelt -- Lovers [Synthpop]", "url": "https://www.youtube.com/watch?v=zzz123def45&list=PL1", "score": 5, "created_utc": now - 7200, "permalink": "/r/indieheads/comments/2/x/"},
-        {"title": "Parcels - Free [Indie Pop] (2025)", "url": "https://parcels.bandcamp.com/track/free", "score": 9, "created_utc": now, "permalink": "/r/indieheads/comments/3/x/"},
-        {"title": "Someone - Low Score [Pop]", "url": "https://youtu.be/lowsc0re123", "score": 2, "created_utc": now},
-        {"title": "Someone - Article [Pop]", "url": "https://pitchfork.com/reviews/x", "score": 50, "created_utc": now},
-        {"title": "What are you listening to this week?", "url": "https://www.reddit.com/r/indieheads/comments/9/x/", "is_self": True, "score": 300, "created_utc": now},
-        {"title": "Old Act - Old Song [Pop]", "url": "https://open.spotify.com/track/1", "score": 99, "created_utc": now - 30 * 86400},
-        {"title": "No dash in this title at all", "url": "https://soundcloud.com/x/y", "score": 99, "created_utc": now},
-    ]
-
-    def route(url, kw):
-        assert url == "https://www.reddit.com/r/indieheads/new.json" and kw["params"] == {"limit": 100} and kw["cache"] is False
-        assert kw["headers"]["User-Agent"] == "chrisrohn-new-music/1.0 (+https://chrisrohn.com)"
-        return {"data": {"children": [{"kind": "t3", "data": p} for p in posts]}}
-
-    cfg = _cfg(); cfg["sources"]["reddit"]["subreddits"] = ["indieheads"]
-    out = reddit.fetch(cfg, PROFILE, Recorder(route))
-    assert [(i.artist, i.title) for i in out] == [("Jungle", "Keep Moving"), ("Roosevelt", "Lovers"), ("Parcels", "Free")]
-    j, r, p = out
-    posted = datetime.fromtimestamp(now - 3600, tz=UTC).date()   # the post's own day, which is yesterday just after midnight UTC
-    assert j.stated_year == 2026 and j.tags == ["nu-disco", "funk"] and j.youtube is None and j.date_kind == "sighting" and j.release_date == posted
-    assert j.links == {"youtube": "https://www.youtube.com/watch?v=abc123def45", "reddit": "https://www.reddit.com/r/indieheads/comments/1/x/"}
-    assert j.sources == ["reddit:indieheads"] and not j.editorial and "40 points" in j.blurb
-    assert r.links["youtube"] == "https://www.youtube.com/watch?v=zzz123def45" and r.stated_year is None and r.tags == ["synthpop"]
-    assert p.links["bandcamp"] == "https://parcels.bandcamp.com/track/free" and p.stated_year == 2025
-    assert HEALTH["reddit:indieheads"] == {"ok": True, "entries": 8, "kept": 3, "error": None}
-    assert reddit.split_title("Artist - Song (2019) [Dream Pop]") == ("Artist - Song", 2019, ["dream pop"])
-    assert reddit.link_family("https://www.youtube.com/watch?v=not-an-id") is None and reddit.link_family("javascript:x") is None
 
 
 def test_bandcamp_slices(sandbox):
@@ -692,8 +652,12 @@ def test_new_sources_are_registered_and_enabled():
     # no source watches record labels any more: the feed follows artists and the genres they sit in
     assert "musicbrainz_labels" not in SOURCE_MODULES and "musicbrainz_labels" not in cfg["sources"]
     assert not (ROOT / "discovery" / "sources" / "labels.py").exists()
-    for key in ("apple_music", "musicbrainz_artists", "nts", "reddit", "difm", "mixcloud"):
+    for key in ("apple_music", "musicbrainz_artists", "difm"):
         assert key in SOURCE_MODULES and cfg["sources"][key]["enabled"] is True
         assert callable(__import__(f"discovery.sources.{SOURCE_MODULES[key]}", fromlist=["fetch"]).fetch)
-    assert {"nts", "reddit", "apple_music", "difm", "mixcloud"} <= PER_FEED_HEALTH
+    assert {"apple_music", "difm"} <= PER_FEED_HEALTH
+    # sources that gave nothing in three months are gone, config block and module alike, and none is left half-registered
+    for gone in ("nts", "reddit", "mixcloud", "youtube_channels"):
+        assert gone not in SOURCE_MODULES and gone not in cfg["sources"] and not (ROOT / "discovery" / "sources" / f"{gone}.py").exists()
+    assert set(cfg["sources"]) - {"time_budget_minutes"} == set(SOURCE_MODULES)
     assert Item(artist="a", title="b").youtube is None
