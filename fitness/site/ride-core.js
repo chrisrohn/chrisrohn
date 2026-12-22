@@ -781,6 +781,15 @@ self.RideCore = (() => {
     }
     return { page };
   }
+  // ── rear radar (Garmin Varia and the radars that copy its Bluetooth service): cars coming up behind ────────────
+  const RADAR = { service: "6a4e3200-667b-11e3-949a-0800200c9a66", data: "6a4e3203-667b-11e3-949a-0800200c9a66", range: 140 };
+  /** One notification → the cars in it, nearest first: a packet counter, then (id, metres, closing km/h) for each. */
+  function parseRadar(dv) {
+    const out = [];
+    for (let i = 1; i + 2 < dv.byteLength; i += 3) out.push({ id: dv.getUint8(i), d: dv.getUint8(i + 1), v: dv.getUint8(i + 2) });
+    return out.sort((a, b) => a.d - b.d);
+  }
+
   /** FTMS Indoor Bike Data → speed (m/s), cadence, power, heart rate; the flags say which fields follow.
    *  @param {DataView} dv */
   function parseBikeData(dv) {
@@ -1180,7 +1189,8 @@ self.RideCore = (() => {
     const n = x => (Number.isFinite(+x) && x != null ? Math.round(+x * 10) / 10 : null);
     return { v: 1, id: String(meta.id), name: String(meta.name || "Ride").slice(0, 80), start: Math.round(meta.start), t0: Math.round(t0), end: Math.round(meta.end), step,
       elapsed: n(meta.elapsed), moving: n(meta.moving), dist: n(meta.dist), ascent: n(meta.ascent), avgHr: n(meta.avgHr), maxHr: n(meta.maxHr), avgPower: n(meta.avgPower),
-      avgCad: n(meta.avgCad), tss: n(meta.tss), indoor: !!meta.indoor, trainer: !!meta.trainer, zones: (meta.zones || []).map(z => Math.round(z)), s: col };
+      avgCad: n(meta.avgCad), tss: n(meta.tss), indoor: !!meta.indoor, trainer: !!meta.trainer, zones: (meta.zones || []).map(z => Math.round(z)),
+      laps: (meta.laps || []).slice(0, 400).map(l => [Math.max(0, Math.round((l.start - t0) / 1000)), Math.max(0, Math.round(l.time)), Math.max(0, Math.round(l.dist)), l.trigger === 2 ? 2 : 1]), s: col };
   }
 
   // ── pacing: a plan for a target time over the route's sections (Garmin's Power Guide / PacePro) ─────────────
@@ -1420,6 +1430,6 @@ self.RideCore = (() => {
     commuteCheck, roadAhead, climbsWorth, windCost, RIDER_WIND, nightStyle, nightColor, ZONES, QUICK, quick, isWork, isEasy, setOf, addRep, cutSet, extend, fitTime, ftpPct, toFIT, toGPX, toTCX, routeGPX, stats, fitCrc, corridorTiles, tileXY, storable, unstore, reversed,
     FTMS, TACX, fecMsg, fecPower, fecGrade, fecLevel, fecUser, parseFec, parseBikeData, ftms, ergWatts, hrErg, ergGuess,
     pbf, mvtLines, nameRoads, roadGraph, attach, shortestWays, fromWay, tilesAround, batteryForecast, rideDigest,
-    SURFACE, speedFor, sections, pacePlan, paceSuggest, paceAt, hrPctFor, sustainable, carbShare, kcalMin, tank, burn, eat, wbal,
+    RADAR, parseRadar, SURFACE, speedFor, sections, pacePlan, paceSuggest, paceAt, hrPctFor, sustainable, carbShare, kcalMin, tank, burn, eat, wbal,
     ghostOf, ghostAt, climbTimes, rideRoute, loopPoints, brouterVia, overpassQuery, fromOverpass, thin, wxAlerts };
 })();

@@ -348,6 +348,12 @@ form.pressure button { min-height: 40px; }
 .ride-cta p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); margin: 0; }
 .plan-b .label, .overnight .label, .tonight .label { margin-right: var(--sp-2); }
 .overnight .label { color: var(--accent-ink); }
+.venue { display: grid; gap: var(--sp-2); justify-items: start; margin-bottom: var(--sp-4); max-width: 64ch; }
+.venue .seg { flex-wrap: wrap; }
+.venue p, .flip { margin: 0; }
+.review { max-width: 72ch; margin: var(--sp-3) 0; gap: var(--sp-3); }
+.review li { display: grid; gap: var(--sp-1); border-bottom: var(--rule-hair) solid var(--ink-2); padding-bottom: var(--sp-3); }
+.review .row { display: flex; gap: var(--sp-2); align-items: baseline; justify-content: space-between; }
 .week-ahead { display: grid; gap: var(--sp-2); border-top: var(--rule-hair) solid var(--ink); padding-top: var(--sp-3); max-width: 64ch; }
 .week-ahead ol { list-style: none; margin: 0; padding: 0; display: grid; }
 .week-ahead li { border-bottom: var(--rule-hair) solid var(--ink-2); }
@@ -361,7 +367,7 @@ form.pressure button { min-height: 40px; }
 .adjusted { display: grid; gap: var(--sp-1); border-top: var(--rule-hair) solid var(--ink); padding-top: var(--sp-3); max-width: 64ch; }
 .adjusted .label { color: var(--accent-ink); }
 .adjusted ul { margin: 0; padding-left: var(--sp-5); display: grid; gap: var(--sp-1); list-style: "\2013\2002"; }
-.adjusted + .week-ahead { margin-top: var(--sp-5); }
+.adjusted + .venue, .adjusted + .week-ahead { margin-top: var(--sp-5); }
 .fuel { display: grid; gap: var(--sp-2); border-top: var(--rule-hair) solid var(--ink); padding-top: var(--sp-3); max-width: 64ch; }
 .fuel .label { color: var(--ink); }
 .meals { display: grid; grid-template-columns: 11ch 1fr; gap: var(--sp-2) var(--sp-3); margin: 0; }

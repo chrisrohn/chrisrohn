@@ -274,9 +274,13 @@ def personal_weights(ready: dict[str, dict], acts: list[dict], min_days: int = 2
     return {"weights": weights, "rho": {k: round(v, 2) for k, v in rho.items()}, "days": n, "best": best if rho[best] > 0.1 else None}
 
 
-def recommend(ready: dict | None, plan_today: dict | None = None) -> dict:
-    """The day's call. A race-plan session is the default; readiness can only make it easier, never harder."""
-    if not ready:
+def recommend(ready: dict | None, plan_today: dict | None = None, last_night: str | None = None) -> dict:
+    """The day's call. A race-plan session is the default; readiness can only make it easier, never harder.
+    `last_night` is the newest night the watch handed over: with a history but nothing fresh, that's what it says."""
+    if not ready and last_night:
+        base = {"level": "unknown", "title": "No readiness today", "detail": f"The watch's last night here is {date.fromisoformat(last_night):%b %-d}. "
+                                                                             "The check-in decides instead; wear the watch to bed and readiness is back within days."}
+    elif not ready:
         base = {"level": "unknown", "title": "No overnight data yet", "detail": "Wear the watch to bed; the first call comes after 14 nights of baseline."}
     elif ready["illness"]:
         base = {"level": "rest", "title": "Rest — possible illness or deep strain",

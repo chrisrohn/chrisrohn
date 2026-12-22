@@ -6,6 +6,10 @@ transition: strength, unstructured riding, and fitness allowed to drift down. Th
 MyWoosh, which climbs at most plan.base_ramp CTL a week with every 4th week easy. Then the outdoor build, at
 most plan.max_ramp a week, and finally the taper. Each phase steers toward the race option's target_ctl.
 
+Where a session is ridden is a switch, not a rule: the calendar says trainer from December to February and outside
+the rest of the year, the app's Trainer / Outside switch changes a day or the rest of the season (cfg["venue"], from
+fitness/venue.py), and every ride day carries its other version so the switch works at once, offline too.
+
 The taper follows the evidence: a progressive (fast-decay) taper of 8-14 days cutting volume 41-60% while keeping
 intensity and frequency (Bosquet et al. 2007 meta-analysis; Mujika & Padilla 2003). Every taper length in the
 option's taper_days range and every volume floor from 35% to 65% is simulated. The plan kept is the one that lands
@@ -23,12 +27,15 @@ from fitness.workouts import commute_legs, steps_for
 
 KC, KA = 1 - math.exp(-1 / CTL_DAYS), 1 - math.exp(-1 / ATL_DAYS)
 FLOORS = (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)
-RACE_IF = 0.88                                    # race-day TSS per hour = IF² × 100
+RACE_IF = 0.88                                    # race-day TSS per hour = IF² × 100, up to 2½ h; longer races are ridden easier (race_if)
 RATE = {"rest": 1, "easy": 30, "endurance": 50, "key": 70, "long": 55, "openers": 40, "race": 1, "strength": 25, "fun": 45}   # TSS / hour outdoors
 INDOOR_RATE = 1.15                                # no coasting on a trainer: more TSS per hour
 LEVEL = {"rest": "rest", "easy": "easy", "endurance": "moderate", "fun": "moderate", "strength": "moderate", "key": "hard", "long": "hard",
          "openers": "easy", "race": "hard"}
 HORIZON = 400
+EASE_IN_DAYS, EASE_IN = 7, 1.2                    # back from a gap (light_weeks): a week at 1.2 × fitness, tempo instead of intervals, no test
+LONG_GROWS = 1.04                                 # the long ride may grow this much a week toward the race option's own
+OTHER_DAYS = 16                                   # days that carry their other version (trainer / outside)
 DOW = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 # rides home that suit a flat, open commute: steady efforts, nothing that needs a climb or an empty road to sprint on
 COMMUTE_WORKOUTS = [
@@ -64,6 +71,20 @@ SESSIONS = {
         "Threshold: 3 × 12 min at 95–100% FTP, 5 min easy between",
         "30/30s: 3 sets of 8 × (30 s at 130% / 30 s at 50% FTP), 5 min between",
         "Sweet spot long: 2 × 30 min at 88–92% FTP",
+    ],
+    # the same two libraries ridden outside, by heart rate: switching a day keeps its session (same place in the rotation)
+    "base_outdoor": [
+        "Sweet spot: 3 × 15 min at 92–97% of threshold HR on a steady road or long climb, 5 min easy between",
+        "Tempo: 2 × 25 min at 88–93% of threshold HR, cadence 85–95",
+        "Threshold: 4 × 8 min at 95–100% of threshold HR, 4 min easy between",
+        "Over-unders: 3 × 10 min alternating 2 min just over / 2 min just under threshold",
+        "Cadence + sweet spot: 5 × 1 min at 110 rpm, then 2 × 20 min at 92–97% of threshold HR",
+    ],
+    "late_outdoor": [
+        "VO2 max: 5 × 4 min hard (Z5, RPE 9), 4 min easy between — a steady climb is ideal",
+        "Threshold: 3 × 12 min at 95–100% of threshold HR, 5 min easy between",
+        "30/30s: 3 sets of 8 × (30 s hard / 30 s easy) by feel, 5 min between",
+        "Sweet spot long: 2 × 30 min at 92–97% of threshold HR",
     ],
     "taper": [
         "Sharpener: 5 × 1 min at race pace, 2 min easy, inside an endurance ride",
@@ -104,6 +125,12 @@ STRENGTH = {
         ("Strength B · heavy", 35, "After the ride: trap-bar deadlift 4 × 4–6 heavy, step-ups 3 × 8 a side, single-leg calf raise 3 × 10, "
                                    "rows or pull-ups 3 × 8 (the arms that hold the bars on two-track), side plank 3 × 30 s a side"),
     ],
+    "learn": [   # hardly any lifting in the last 8 weeks: the lifts first, the weight later (heavy sets on cold tendons get people hurt)
+        ("Strength A · learn the lifts", 35, "After the ride: goblet or back squat 3 × 8–10, Romanian deadlift 3 × 8–10, split squat 2 × 8 a side, plank 3 × 30 s — "
+                                             "a weight that leaves 3 reps in reserve, a little heavier each session; heavy sets start after six"),
+        ("Strength B · learn the lifts", 35, "After the ride: trap-bar or dumbbell deadlift 3 × 8–10, step-ups 3 × 8 a side, single-leg calf raise 3 × 10, rows 3 × 8–10, "
+                                             "2 × 6 small box jumps — stop every set with 3 reps left"),
+    ],
     "keep": [   # the race season: one short session holds what the winter built
         ("Strength · keep it", 25, "After the ride: squat or leg press 3 × 4 at your winter weight, step-ups 2 × 6 a side, 2 × 8 box jumps, "
                                    "10 min of core — keep the weight, drop the volume"),
@@ -141,6 +168,47 @@ def in_indoor(d: date, cfg: dict) -> bool:
     end = (em, 29) if (em, ed) == (2, 28) else (em, ed)     # "through Feb 28" means through the end of February
     md = (d.month, d.day)
     return (sm, sd) <= md <= end if (sm, sd) <= end else (md >= (sm, sd) or md <= end)
+
+
+def venue_of(d: date, cfg: dict) -> str | None:
+    """What the app's switch says about a day: "in" (trainer), "out" (outside), or None for the calendar's default. A
+    day's own choice wins; the season's holds until the next edge of the trainer season (Dec 1, the end of February),
+    so "outside" said in December doesn't reach next winter and "trainer" said in November doesn't outlive the spring."""
+    v = cfg.get("venue") or {}
+    own = (v.get("days") or {}).get(d.isoformat())
+    if own in ("in", "out"):
+        return own
+    if v.get("mode") not in ("in", "out") or not v.get("since"):
+        return None
+    since = date.fromisoformat(v["since"])
+    if d < since or (d - since).days > 366:
+        return None
+    was, e = in_indoor(since, cfg), since
+    while e < d:
+        e += timedelta(days=1)
+        if in_indoor(e, cfg) != was:
+            return None
+    return v["mode"]
+
+
+def on_trainer(d: date, cfg: dict) -> bool:
+    """Is this day's ride on the trainer: the switch if it was used, else the calendar."""
+    v = venue_of(d, cfg)
+    return in_indoor(d, cfg) if v is None else v == "in"
+
+
+def race_if(hours: float) -> float:
+    """Race intensity falls with duration: 0.88 up to 2½ h, about 0.82 for five."""
+    return max(0.75, RACE_IF - 0.025 * max(0.0, hours - 2.5))
+
+
+def light_weeks(load_by_day: dict[str, float], state: dict[str, dict], today: date) -> dict | None:
+    """The last two weeks came to under half of what the fitness before them was used to: time to ease back in."""
+    then = state.get((today - timedelta(days=15)).isoformat())
+    if not then or then["ctl"] < 15:
+        return None
+    ridden = sum(load_by_day.get((today - timedelta(days=i)).isoformat(), 0.0) for i in range(1, 15))
+    return {"ridden": round(ridden), "usual": round(14 * then["ctl"])} if ridden < 0.5 * 14 * then["ctl"] else None
 
 
 def simulate(ctl: float, atl: float, loads: list[float]) -> list[tuple[float, float, float]]:
@@ -212,9 +280,11 @@ def _commute_mode(phase: str, role: str, left: int, recovery_week: bool, indoor:
         return None
     if phase in ("race", "openers") or left < 3 or role == "long":
         return None
+    # no commutes in the trainer season, unless [commute] winter is on or the switch says you're riding outside
+    winter = cfg["commute"].get("winter") or (d is not None and venue_of(d, cfg) == "out")
     if role == "rest":
-        return "easy" if phase in ("base", "build", "transition") and not recovery_week and not (indoor and not cfg["commute"].get("winter")) else None
-    if (indoor or phase == "base") and not cfg["commute"].get("winter"):
+        return "easy" if phase in ("base", "build", "transition") and not recovery_week and not (indoor and not winter) else None
+    if (indoor or phase == "base") and not winter:
         return None
     if phase in ("recovery", "taper") or recovery_week:
         return "easy"
@@ -285,7 +355,8 @@ def _generate(start: date, race: dict, ctl: float, atl: float, cfg: dict, prev_r
     d = start
     while d <= race["date"]:
         left = (race["date"] - d).days
-        indoor = in_indoor(d, cfg)
+        indoor = on_trainer(d, cfg)
+        ease_in = bool(cfg["plan"].get("ease_in")) and (d - cfg["plan"]["ease_in"]).days < EASE_IN_DAYS
         phase = _phase(d, race, taper_start, prev_race, cfg)
         if phase != phase_now:
             phase_now, week, mean = phase, 0, None
@@ -307,6 +378,8 @@ def _generate(start: date, race: dict, ctl: float, atl: float, cfg: dict, prev_r
                 if cfg["plan"].get("cap_mean"):            # fitted to your riding (plan.fit): your busy week + 15%, but
                     grow = ctl + 6.45 * cfg["plan"]["base_ramp"]   # never below what today's fitness safely grows into
                     mean = max(15.0, min(mean, max(cfg["plan"]["cap_mean"], grow)))
+                if ease_in:
+                    mean = max(15.0, min(mean, EASE_IN * ctl))
         if d == start and d.weekday() and mean and (adapt or {}).get("week_done") and phase in ("base", "build", "transition"):
             # part of this week is already ridden: the days left share what the week still has room for, never more
             # than planned (a light start isn't crammed into the weekend) and never less than half
@@ -338,7 +411,7 @@ def _generate(start: date, race: dict, ctl: float, atl: float, cfg: dict, prev_r
                 keep = (est if ph == "taper" or ro in ("key", "rest") else
                         max(LONG_GIVE * est, min(est, opt["hours"] * RATE["long"])) if ro == "long" else FLEX_GIVE * est)
                 week_days.append({"date": e, "target": est, "keep": keep, "role": ro, "rest": ro == "rest", "phase": ph,
-                                  "mode": None if gone else _commute_mode(ph, ro, le, recovery_week and ph == phase, in_indoor(e, cfg), cfg, e)})
+                                  "mode": None if gone else _commute_mode(ph, ro, le, recovery_week and ph == phase, on_trainer(e, cfg), cfg, e)})
             commutes = _plan_commutes(week_days, cfg, (adapt or {}).get("commutes_done", 0) if d == start else 0)
             # what the commutes cost beyond the sessions they replace comes out of the week's flexible riding first,
             # then the long ride, each only down to its "keep"
@@ -363,7 +436,7 @@ def _generate(start: date, race: dict, ctl: float, atl: float, cfg: dict, prev_r
         rel = (pattern[role_of.index(moved)] if moved in role_of else pattern[d.weekday()] if not moved else 0.0) / mean_p
         rate = RATE[role] * (INDOOR_RATE if indoor else 1)
         if phase == "race":
-            load = opt["hours"] * RACE_IF ** 2 * 100
+            load = opt["hours"] * race_if(opt["hours"]) ** 2 * 100
         elif phase == "openers":
             load = max(20.0, 0.5 * ctl)
         elif phase == "taper":
@@ -381,7 +454,8 @@ def _generate(start: date, race: dict, ctl: float, atl: float, cfg: dict, prev_r
         if role == "strength":
             load = min(load, 25.0)
         elif role == "long" and phase not in ("race", "openers"):
-            cap_h = min(opt["long_ride_h"], cfg["indoor"]["long_ride_h"]) if indoor else opt["long_ride_h"]
+            cap_h = _long_cap(opt, d, cfg)
+            cap_h = min(cap_h, cfg["indoor"]["long_ride_h"]) if indoor else cap_h
             load = min(load, (2.5 if phase == "transition" else cap_h) * rate)
         elif role == "key":
             load = max(0.75 * rate, min(load, 2.0 * rate))   # 45 min at least: shorter isn't a workout
@@ -395,9 +469,19 @@ def _generate(start: date, race: dict, ctl: float, atl: float, cfg: dict, prev_r
         ctl += (sim - ctl) * KC
         atl += (sim - atl) * KA
         rows.append({"date": d, "phase": phase, "role": role, "load": load, "indoor": indoor, "recovery_week": recovery_week, "commute": commute,
-                     "ctl": ctl, "atl": atl, "tsb": tsb, "left": left, "rate": rate})
+                     "ctl": ctl, "atl": atl, "tsb": tsb, "left": left, "rate": rate,
+                     "ease_in": ease_in})
         d += timedelta(days=1)
     return rows
+
+
+def _long_cap(opt: dict, d: date, cfg: dict) -> float:
+    """The longest a long ride may be on day `d`, in hours: what you ride now + 25% (fit), growing 4% a week, up to
+    what the race option asks for."""
+    full, since = opt.get("long_ride_full"), cfg["plan"].get("today")
+    if not full or not since:
+        return opt["long_ride_h"]
+    return min(full, opt["long_ride_h"] * LONG_GROWS ** max(0.0, (d - since).days / 7))
 
 
 def _segment(start: date, race: dict, ctl: float, atl: float, cfg: dict, prev_race: date | None, done_today: float,
@@ -440,7 +524,7 @@ def season(today: date, ctl0: float, atl0: float, cfg: dict, done_today: float =
         summaries.append(summary)
         ctl, atl, start, prev = seg[-1]["ctl"], seg[-1]["atl"], race["date"] + timedelta(days=1), race["date"]
     days = _dress(rows, races, cfg, done_today)
-    _strength(days, [r["left"] for r in rows], (adapt or {}).get("strength_done", 0))
+    _strength(days, [r["left"] for r in rows], (adapt or {}).get("strength_done", 0), (adapt or {}).get("strength_recent"))
     weeks = _weeks(days)
     for s in summaries:
         mine = [d for d in days if d["race"] == s["name"]]
@@ -458,7 +542,7 @@ def _dress(rows: list[dict], races: list[dict], cfg: dict, done_today: float) ->
         race = by_name[r["race"]]
         d = r["date"]
         if r["role"] == "commute":
-            minutes = commute_loads(cfg)["minutes"]
+            minutes, other = commute_loads(cfg)["minutes"], None
             workout = COMMUTE_WORKOUTS[(counters["commute"] + (3 if race["kind"] == "gravel" else 0)) % len(COMMUTE_WORKOUTS)] if r["commute"] == "workout" else None
             if workout:
                 counters["commute"] += 1
@@ -467,22 +551,45 @@ def _dress(rows: list[dict], races: list[dict], cfg: dict, done_today: float) ->
             steps, level = None, {"workout": "hard", "endurance": "moderate", "easy": "easy"}[r["commute"]]
         else:
             minutes = 0 if r["role"] in ("rest", "race") else int(round(r["load"] / r["rate"] * 60 / 5) * 5)
+            other = _other(r, race, cfg, counters, ftp_tests, i) if i < OTHER_DAYS and r["role"] in SWITCHABLE else None
             title, session = _session(r, race, cfg, counters, ftp_tests)
             steps = steps_for(r.get("key"), title, minutes, race["opt"]["hours"], race["opt"]["long_ride_h"]) if i < STEP_DAYS else None
             workout, legs, level = None, None, LEVEL[r["role"]]
         out.append({"steps": steps, "legs": legs, "commute": r["commute"], "commute_workout": workout,
-                    "date": d.isoformat(), "phase": r["phase"], "role": r["role"], "indoor": r["indoor"], "recovery_week": r["recovery_week"],
+                    "date": d.isoformat(), "phase": r["phase"], "role": r["role"], "indoor": r["indoor"], "trainer_season": in_indoor(d, cfg), "recovery_week": r["recovery_week"],
                     "race": r["race"], "load": 0 if r["role"] in ("rest", "race") else round(r["load"] / 5) * 5, "minutes": minutes,
-                    "title": title, "session": session, "level": level, "alt": _plan_b(r, title, minutes, cfg),
+                    "title": title, "session": session, "level": level, "alt": _plan_b(r, title, minutes, cfg), "other": other,
                     "ctl": round(r["ctl"], 1), "atl": round(r["atl"], 1), "tsb": round(r["tsb"], 1),
                     "done": round(done_today) if i == 0 and done_today else None})
     return out
 
 
-def _strength(days: list[dict], lefts: list[int], done: int = 0) -> None:
+SWITCHABLE = ("easy", "endurance", "key", "long")      # rides that can be done on the trainer or outside
+
+
+def _other(r: dict, race: dict, cfg: dict, counters: Counter, ftp_tests: set[str], i: int) -> dict:
+    """The same day the other way round (outside instead of on the trainer, or back): same load, its own length and
+    words. The app shows it the moment the switch is tapped; the next sync builds the plan around it."""
+    indoor = not r["indoor"]
+    rate = RATE[r["role"]] * (INDOOR_RATE if indoor else 1)
+    minutes = int(round(r["load"] / rate * 60 / 5) * 5)
+    if indoor and r["role"] == "long":
+        minutes = min(minutes, int(cfg["indoor"]["long_ride_h"] * 60))
+    o = {**r, "indoor": indoor, "rate": rate}
+    title, session = _session(o, race, cfg, Counter(counters), set(ftp_tests))
+    return {"indoor": indoor, "title": title, "session": session, "minutes": minutes, "alt": _plan_b(o, title, minutes, cfg),
+            "steps": steps_for(o.get("key"), title, minutes, race["opt"]["hours"], race["opt"]["long_ride_h"]) if i < STEP_DAYS else None}
+
+
+LEARN_UNDER = 6               # strength sessions in the last 8 weeks before the plan loads the bar
+
+
+def _strength(days: list[dict], lefts: list[int], done: int = 0, recent: int | None = None) -> None:
     """Book the season's strength sessions onto the dressed days (see STRENGTH): each base week two, each build week
     one, a recovery week one light one. Hard days first, then endurance, easy and commute days; this week's quota
-    counts the sessions already logged since Monday."""
+    counts the sessions already logged since Monday. With fewer than LEARN_UNDER sessions in the last 8 weeks (`recent`)
+    the first ones teach the lifts at a moderate weight; the heavy sets follow."""
+    learn = max(0, LEARN_UNDER - recent) if recent is not None else 0
     weeks: dict[str, list[int]] = {}
     for i, d in enumerate(days):
         day = date.fromisoformat(d["date"])
@@ -510,7 +617,8 @@ def _strength(days: list[dict], lefts: list[int], done: int = 0) -> None:
             if quota <= 0:
                 break
             if ok(i):
-                kind = "light" if light else "heavy" if days[i]["phase"] == "base" else "keep"
+                kind = "light" if light else "learn" if learn > 0 else "heavy" if days[i]["phase"] == "base" else "keep"
+                learn -= kind == "learn"
                 title, minutes, detail = STRENGTH[kind][turn[kind] % len(STRENGTH[kind])]
                 turn[kind] += 1
                 days[i]["strength"] = {"title": title, "minutes": minutes, "detail": detail}
@@ -607,15 +715,22 @@ def _session(r: dict, race: dict, cfg: dict, counters: Counter, ftp_tests: set[s
             return "Long gravel ride", f"Build toward {race['opt']['long_ride_h']:g} h, mostly on dirt roads; {fuel}" + (" (trainer if the roads are snowed in)" if d.month == 3 else "")
         return "Long ride", "MTB or gravel on sandy two-track or singletrack if you can, with 3 × 5 min surges near race effort"
     # key sessions
+    if r.get("ease_in"):   # the first week back: steady work wakes the legs up; intervals and tests come after it
+        return "Tempo return", (f"{apps}: " if indoor else "") + ("2 × 15 min at 80–85% FTP" if indoor else "2 × 15 min at 88–93% of threshold HR") + ", 5 min easy between: the first week back is about rhythm, not records"
     if r["recovery_week"]:
         return "Recovery-week tune-up", ("In ERG: " if indoor else "") + "3 × 5 min at sweet spot, everything else easy"
-    if indoor:
-        tag = f"{d.year if d.month >= 7 else d.year - 1}-{d.month}"   # one test as the trainer season opens, one in February
-        if d.month in (12, 2) and tag not in ftp_tests:
+    base = phase == "base"
+    if base:   # one threshold test as the trainer season opens, one in February; a test already ridden isn't asked for again
+        tag = f"{d.year if d.month >= 7 else d.year - 1}-{'late' if d.month == 2 else 'open'}"
+        if d.month in (12, 1, 2) and tag not in ftp_tests and tag not in cfg["plan"].get("tests_done", ()):
             ftp_tests.add(tag)
-            return "FTP ramp test", f"{apps} ramp test, then 20 min Z2. Put the new number in config.toml (ftp) so power drives the load math"
-        lib = SESSIONS["indoor_late"] if d.month == 2 else SESSIONS["indoor"]
-        name = "indoor_late" if d.month == 2 else "indoor"
+            if indoor:
+                return "FTP ramp test", f"{apps} ramp test, then 20 min Z2. The best power it shows sets your FTP here at the next sync (or put the app's number in config.toml as ftp)"
+            return "Threshold test", ("30 min solo, all-out but even, on a flat road or steady climb: your average heart rate over the last 20 minutes is your "
+                                      "threshold HR, and the next sync learns your zones from it")
+    if base:
+        name = "indoor_late" if d.month == 2 else "indoor"       # one rotation, whichever way the day is ridden
+        lib = SESSIONS[name] if indoor else SESSIONS["late_outdoor" if d.month == 2 else "base_outdoor"]
     elif phase == "taper":
         lib, name = SESSIONS["taper"], "taper"
     else:
@@ -856,9 +971,9 @@ def fit(cfg: dict, habits: dict | None) -> tuple[dict, list[str]]:
     races = cfg["races"]
     if habits["long_min"]["p75"]:
         cap_h = max(1.5, habits["long_min"]["p75"] / 60 * 1.25)
-        races = [{**r, "options": {k: {**o, "long_ride_h": round(min(o["long_ride_h"], cap_h), 2)} for k, o in r["options"].items()}} for r in races]
+        races = [{**r, "options": {k: {**o, "long_ride_h": round(min(o["long_ride_h"], cap_h), 2), "long_ride_full": o["long_ride_h"]} for k, o in r["options"].items()}} for r in races]
         if any(o["long_ride_h"] > cap_h for r in cfg["races"] for o in r["options"].values()):
-            notes.append(f"Long rides up to {int(cap_h)}h{round(cap_h % 1 * 60):02d}: your usual long ride + 25%, growing as yours do.")
+            notes.append(f"Long rides up to {int(cap_h)}h{round(cap_h % 1 * 60):02d}: your usual long ride + 25%, growing about 4% a week toward what the race asks for.")
     commute_cfg = cfg["commute"]
     c = habits["commutes"]
     if commute_cfg.get("enabled") and c["p75"] >= 1:

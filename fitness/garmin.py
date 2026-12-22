@@ -42,8 +42,18 @@ def _client(cfg: dict, interactive: bool = False, prompt_mfa=None):
 
 
 def upload(cfg: dict, path: str) -> None:
-    """One activity file (FIT, GPX or TCX) up to Garmin Connect, with the saved session."""
-    _client(cfg).upload_activity(path)
+    """One activity file (FIT, GPX or TCX) up to Garmin Connect, with the saved session. Garmin can answer 2xx and still
+    list the file as refused, so its answer is read: a refusal raises with Garmin's own words."""
+    res = _client(cfg).upload_activity(path)
+    if hasattr(res, "json"):
+        try:
+            res = res.json()
+        except ValueError:
+            res = None
+    refused = ((res or {}).get("detailedImportResult") or {}).get("failures") if isinstance(res, dict) else None
+    if refused:
+        said = [m.get("content") or "" for f in refused if isinstance(f, dict) for m in f.get("messages") or [] if isinstance(m, dict)]
+        raise RuntimeError("; ".join(x for x in said if x) or "Garmin Connect refused the file")
 
 
 def login(cfg: dict) -> None:
@@ -56,6 +66,16 @@ def _ms_local(ms: int | None) -> str | None:
     return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%dT%H:%M") if ms else None
 
 
+def _night_stress(sl: dict) -> float | None:
+    """Overnight stress: Garmin's own average when it sends one, else the mean of the night's stress readings (the
+    original Venu Sq sends the readings and leaves the average out). Negative readings mean "couldn't measure"."""
+    own = (sl.get("dailySleepDTO") or {}).get("avgSleepStress")
+    if own is not None:
+        return own
+    vals = [x["value"] for x in sl.get("sleepStress") or [] if isinstance(x, dict) and isinstance(x.get("value"), int | float) and x["value"] >= 0]
+    return round(sum(vals) / len(vals), 1) if len(vals) >= 20 else None
+
+
 def parse_day(summary: dict | None, sleep: dict | None) -> dict:
     s = summary or {}
     sl = sleep or {}
@@ -66,7 +86,7 @@ def parse_day(summary: dict | None, sleep: dict | None) -> dict:
             "start": _ms_local(dto.get("sleepStartTimestampLocal")), "end": _ms_local(dto.get("sleepEndTimestampLocal")),
             "total": dto.get("sleepTimeSeconds"), "deep": dto.get("deepSleepSeconds"), "light": dto.get("lightSleepSeconds"),
             "rem": dto.get("remSleepSeconds"), "awake": dto.get("awakeSleepSeconds"), "awake_count": dto.get("awakeCount"),
-            "avg_stress": dto.get("avgSleepStress"), "resp": dto.get("averageRespirationValue"), "resp_low": dto.get("lowestRespirationValue"),
+            "avg_stress": _night_stress(sl), "resp": dto.get("averageRespirationValue"), "resp_low": dto.get("lowestRespirationValue"),
             "spo2": dto.get("averageSpO2Value"), "spo2_low": dto.get("lowestSpO2Value"), "restless": sl.get("restlessMomentsCount"),
             "bb_change": sl.get("bodyBatteryChange"), "hrv": sl.get("avgOvernightHrv"),
             "garmin_score": ((dto.get("sleepScores") or {}).get("overall") or {}).get("value"),
@@ -106,6 +126,7 @@ def _ll(a: dict, end: str) -> list[float] | None:
     return [round(lat, 3), round(lon, 3)] if lat is not None and lon is not None and (lat or lon) else None
 
 
+DAY_PARSER_VERSION = 2   # the same for parse_day: stored days are re-read (2: overnight stress from the night's readings)
 PARSER_VERSION = 2   # bump when parse_activity learns a field: stored rides are re-read from their raw records
 
 
@@ -168,6 +189,10 @@ def sync(cfg: dict, store: Store, days: int | None = None, prompt_mfa=None) -> N
         n = store.reparse("garmin", parse_activity)
         store.set("garmin_parser", str(PARSER_VERSION))
         print(f"Garmin: re-read {n} stored activities")
+    if int(store.get("garmin_day_parser") or 1) < DAY_PARSER_VERSION:
+        n = store.reparse_days(parse_day)
+        store.set("garmin_day_parser", str(DAY_PARSER_VERSION))
+        print(f"Garmin: re-read {n} stored days")
     client = _client(cfg, prompt_mfa=prompt_mfa)
     today = date.today()
     first = today - timedelta(days=days or cfg["sync"]["history_days"])

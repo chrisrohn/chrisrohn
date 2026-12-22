@@ -189,6 +189,15 @@ history:
   December and again in February. Every 4th week is an easy week. The indoor base adds at most
   `plan.base_ramp` CTL a week, then the outdoor build in March adds at most `plan.max_ramp`. Between Iceman and
   Dec 1 there's a recovery week, then transition: strength twice a week and unstructured riding.
+- **Trainer or outside: the switch.** Dec 1 is only the default. **Plan → This week** has *By season · Trainer ·
+  Outside*, and every ride that can go either way has its own **Ride it outside / Ride it on the trainer** (on Today,
+  in the 7-day list, and in ride mode before Start). Each planned ride carries its other version (same load, its own
+  length, title, steps and Plan B), so it turns over at once, with no signal too. The choice is kept on the phone and
+  sent to the sync ([`venue.py`](venue.py)), and the next plan is built around it: *Outside* in winter brings back
+  outdoor sessions, longer long rides and the commutes. A day's own choice beats the season's, and the season's ends
+  with the season it was made in.
+- **One FTP or threshold test a season part.** Once it's done (or skipped for an easy first week back) it isn't booked
+  again: a ramp on the trainer, a 30-minute threshold-heart-rate test outside.
 - **Strength all season.** See [Strength all season](#strength-all-season): the transition teaches the lifts, the
   trainer base lifts heavy, the build keeps it.
 - **The history.** Rides recorded as Strava *Virtual Ride*, flagged *trainer*, or with Zwift / MyWoosh in the
@@ -223,6 +232,8 @@ Heavy, low-rep leg work makes a cyclist more economical and more powerful late i
 - **Where it goes:** on the hard days, after the ride, so the easy days stay easy (key sessions first, then
   endurance, easy and commute days). Never the day before a long ride, a key session or a race, and never two days
   running.
+- **It starts where you are:** with fewer than 6 sessions in the last 8 weeks, the first ones teach the lifts at a
+  moderate weight, whatever the phase; the heavy sets come after.
 - **What's logged counts:** a Garmin or Strava strength workout since Monday comes off the week's quota, and the
   Training section shows your strength sessions a week over the last 8 weeks.
 - **On the phone:** the Today card says what to lift and how many of the week's are done; the week list marks the
@@ -258,7 +269,7 @@ The commute replaces that day's session, so it never comes on top of it:
 | Easy, taper, recovery week | **Easy commute:** Z1 both ways, soft-pedal, arrive fresh |
 | Rest | Leave the bike, unless the week needs one more commute to reach its minimum: then an easy commute, and the rest moves to the week's lightest day |
 | Openers, race, last 2 days before a race | Leave the bike |
-| Trainer season (Dec–Feb) | Leave the bike, unless `winter = true` |
+| Trainer season (Dec–Feb) | Leave the bike, unless `winter = true` or the switch says *Outside* |
 
 **The morning call.** On a commute day the dashboard's call *is* the commute, and readiness can only make it
 easier:
@@ -366,8 +377,9 @@ five apps: whatever screen you're on, you can see what to do with your legs and 
   drag and the watts it costs at your speed, under *On your line* and as a **Wind** field. Over the ride it adds up
   what the wind did to the clock (your speed against the still-air speed for the same effort), and the summary says
   it: *the wind cost you about 6 min; headwind 55% of the time*.
-- **Data.** Ride and moving time, distance, speed, average and max, climbed, grade, HR and max, power (10 s) and
-  cadence, time of day, sunset, elevation, the climb, the wind, lap time, the fuel tank, W′, and the phone's battery
+- **Data.** Ride and moving time, distance, speed, average and max, climbed, grade, VAM, HR, max, zone and % of
+  threshold, power (10 s), average, normalized with IF, % of FTP, W/kg, work in kJ, calories, cadence and its average,
+  this lap's time, HR, speed and power, the last lap, GPS accuracy, time of day, sunset, elevation, the climb, the wind, the fuel tank, W′, and the phone's battery
   with **how long it lasts** at this ride's drain (and whether that's enough for the ride left), and from the route the
   **next turn**, **to go** and **arrival** (with *lights* when it's after sunset), and the **weather**. **Your fields:**
   **Fields** picks the Workout screen's six and the Data screen's list and order; **2 · 3 · 4 a row** on the Data
@@ -393,15 +405,28 @@ five apps: whatever screen you're on, you can see what to do with your legs and 
     one); that's what keeps its power honest. The older, non-smart Flow (T2200) has no Bluetooth and only works with
     Tacx's own head unit. Settings: auto (ERG on a workout, else the route's grade) / ERG only / grade only / read only;
     your weight sets how climbs feel.
-- **To the training sync, by itself.** With the sync connected (the dashboard's Cloud sync), **End** sends the ride to
-  it: the summary and heart rate, power, cadence and speed every 5 s, deflated, as one run of the sync. It counts in
-  the plan from that run; when the watch recorded the same ride the two become one (the watch's record wins and
-  takes the phone's power: a trainer ride with the watch on gets its watts); and a ride only the phone recorded goes up
-  to **Garmin Connect** (and from there Strava) 6 hours after it ends, if no other copy has turned up by then. No
-  signal at End: it goes when there is. The sync lists the rides it has, so one lost in GitHub's queue is sent again.
+- **End → Garmin Connect → Strava, by itself.** With the sync connected (the dashboard's Cloud sync), **End** starts a
+  run of it with the ride inside: the summary, the laps, and heart rate, power, cadence and speed as finely as fits
+  (every second on a short ride, every few on a long one). That run puts the ride in the plan and uploads it to
+  **Garmin Connect**, which passes it to Strava (link Strava once in Garmin Connect: *Settings → Connected Apps*).
+  - **You see it land.** The summary follows it: *Sent* → *On Garmin Connect*, or why not in Garmin's own words, with
+    **Send again**. A run lost in GitHub's queue is sent again after 8 minutes; an upload Garmin refuses is retried on
+    later syncs, up to 8 times.
+  - **No signal at End:** it goes when signal is back, on Android with the app closed too (Background Sync).
+  - **The watch recorded it too?** The two become one in the plan (the watch's record wins and takes the phone's power:
+    a trainer ride with the watch on gets its watts). If the watch's copy is on Garmin Connect first, the phone's isn't
+    sent; if the watch syncs later, Garmin Connect can show both, so set `[sync] upload_wait_min` (say 60) to give the
+    watch a head start, or start only one of them. Rides under 5 minutes stay in the plan and aren't uploaded.
+- **It remembers Start and End.** Rolling with nothing recording, it asks to start (or starts itself, a setting). A
+  ride left open says so after 20 minutes stopped, and an hour after you stopped (30 / 60 / 90 minutes, or never) it
+  ends itself *at the moment you stopped*, saves and sends. One found open the next day is finished the same way.
+- **Rear radar (Garmin Varia and compatible).** Settings → *Connect a rear radar*: cars coming up behind climb a strip
+  on the right edge of every screen, with the nearest one's distance, a tone when one appears, a sharper one when it's
+  closing at 60 km/h or more, and a soft one when the road clears. It uses the radar's Bluetooth; it's an aid, never a
+  reason not to look.
 - **What this ride did.** At End, before the numbers: the work on target (minutes and %, and what that says), the zone
   split, the load against plan and what it does to fitness and tomorrow's form, the next event's fitness target and
-  how far there is to go, and the commute check. Kept with the ride under Saved rides.
+  how far there is to go, the commute check, and records: longest, most climbing, fastest average. Kept with the ride under Saved rides.
 - **Race plan (like Garmin's Power Guide).** On *Ahead*, **Race plan** takes a finish time (or **Fastest I can hold**:
   the time where the plan's intensity meets what you can hold that long, about 90% of FTP for two hours and 79% for
   four) and the surface (road, gravel, mountain bike). The route splits into climbs, flats and descents, and each gets
@@ -446,7 +471,8 @@ five apps: whatever screen you're on, you can see what to do with your legs and 
 - **Weather on the ride.** Every 15 minutes, Open-Meteo's 15-minute forecast where you are: *Rain in about 35
   minutes* (and whether it's heavy), *rain easing*, the wind picking up or turning (*from the northwest at 28 km/h*),
   and thunderstorms in the next three hours, each said once and shown on the weather bar.
-- **Laps and recording.** **Lap** button, a lap per workout step and auto laps every N mi / km (Settings), with
+- **Laps and recording.** **Lap** button (the lap just closed shows over every screen for 8 seconds, against the one
+  before), a lap per workout step and auto laps every N mi / km (Settings), with
   **auto-pause** at stops. Every second is recorded on the phone (it survives a reload), and **End** keeps the ride
   under **Laps → Saved rides**, exporting **FIT** (Garmin Connect *Import data*, Strava *Upload*, TrainingPeaks),
   **GPX** or **TCX**, or **Share…** straight to another app. The watch's file stays the official record.
@@ -504,8 +530,12 @@ The Workout screen shows:
   - **Survives a reload.** A reload or tab switch mid-ride restores the ride, paused.
   - **Summary:** a ride summary with time in zones at the end.
 
-The watch keeps recording the official file; ride mode's own copy goes only to your training sync (above), and to
-Garmin Connect only for a ride the watch didn't record (`[sync] upload_phone_rides = false` to never).
+Ride mode's copy goes to your training sync and, unless the watch's is already there, to Garmin Connect
+(`[sync] upload_phone_rides = false` to never).
+
+**What a head unit still does that this can't:** crash detection and LiveTrack (use the phone's own: Google's *Personal
+Safety* or iPhone's *Check In*), ANT+ sensors, a screen that sips power in full sun, and recording with the phone
+locked in a pocket. A browser page has to stay on screen to record.
 
 **Browser.** Android: Chrome. iPhone: Safari and iOS Chrome can't use Bluetooth sensors, so install the free
 **Bluefy** browser and open ride mode in it. GPS, steps and cues work in any browser. On iPhone, also set Auto-Lock
@@ -720,7 +750,20 @@ next to each weekday's riding.
 - **Volume** is capped at your usual busy week + 15%, so the plan stretches you without asking for a life you don't
   have. The cap never sits below what your current fitness can safely grow into (`base_ramp`, +3 CTL a week), so a
   quiet summer doesn't hold back an autumn build. The cap rises as you ride more.
-- **Long rides** are capped at your usual long ride + 25% (at least 1½ h).
+- **Long rides** start at most 25% over your usual long ride (at least 1½ h) and grow 4% a week toward what the race
+  option asks for.
+- **After a gap.** When the last two weeks came to under half your usual load, the first week back is eased: tempo
+  instead of intervals, no test, and the build picks up from there.
+- **Race hours are yours.** A race's expected time comes from your own finishes of it, scaled to this year's distance;
+  `hours` in `config.toml` is for a first start.
+- **Threshold heart rate** is learned from your hardest sustained efforts, and one race ridden for an hour or more
+  without a gap is enough on its own. Every heart-rate load, zone and target follows from it.
+- **Only real rides count.** Copies of one ride (watch, phone, Strava, even when one ran on too long), drives recorded
+  as rides and incident records are folded or left out before anything is computed.
+
+**The coach's review** (Plan, [`review.py`](review.py)) reads all of it at every sync and judges each part *On track*,
+*Watch* or *Fix*, worst first, with the number behind it and what to do: consistency, race fitness against the target
+and against your own past starts, the long ride, intensity, strength, thresholds, recovery and the aerobic trend.
 - **Commutes** use your own commuting days, most-used first, and your real 25th–75th percentile count per week.
 
 ## What to eat
@@ -1019,7 +1062,9 @@ legs actually felt on the bike.
 | `activities.py` | sport mapping and the Garmin↔Strava duplicate merge |
 | `metrics.py` | load, PMC, sleep score, readiness, recommendation, insights (pure functions) |
 | `feel.py` | the app's morning check-in and ride ratings: parsing what the phone sends, storing it, blending it into the call |
-| `rides.py` | rides ride mode sends to the sync: decoded into an activity and a trace, merged with the watch's copy (its power added), uploaded to Garmin Connect when nothing else recorded them |
+| `rides.py` | rides ride mode sends to the sync: decoded into an activity and a trace, merged with the watch's copy (its power added), uploaded to Garmin Connect at once unless another copy is there |
+| `venue.py` | the Trainer / Outside switch: what the phone sends, stored and read by the planner |
+| `review.py` | the coach's review: the whole of the training judged against the race, worst first |
 | `power.py` | the power-duration curve, critical power and eFTP |
 | `plan.py` | season planner (phases, trainer season, taper optimizer) and session libraries |
 | `build.py` | assembles the numbers and inlines them into `dist/index.html` and `dist/ride.html` |
@@ -1032,4 +1077,4 @@ legs actually felt on the bike.
 | `demo.py` | the synthetic athlete |
 | `fonts/` | Nimbus Sans L (URW, GPL v2): the source OTFs, the license, and `subset.sh`, which writes the app's `site/fonts/*.woff2` |
 
-Tests: `python -m pytest fitness/tests` (models, planner, parsers, build, race courses checked against ride mode's own analysis) and `npx playwright test fitness/tests` (the hosted app and ride page: manifest, offline, data import, the GitHub sync against a stand-in API, CSP, accessibility, link hand-off, the move from chrisrohn.com; and the cycling computer: route parsing, climbs, turn by turn, off course and detours against a stand-in BRouter, the map under its CSP, recording and FIT / GPX / TCX, tailoring, the share target, the race course on the card and kept as a route; and at a glance: the workout dock and the next turn on every screen, Workout fitting a phone mid-ride, and the numbers following the sync). CI runs both. This is a personal analysis tool, not medical advice.
+Tests: `python -m pytest fitness/tests` (models, planner, parsers, build, race courses checked against ride mode's own analysis) and `npx playwright test fitness/tests` (the hosted app and ride page: manifest, offline, data import, the GitHub sync against a stand-in API, CSP, accessibility, link hand-off, the move from chrisrohn.com; and the cycling computer: route parsing, climbs, turn by turn, off course and detours against a stand-in BRouter, the map under its CSP, recording and FIT / GPX / TCX, tailoring, the share target, the race course on the card and kept as a route; and at a glance: the workout dock and the next turn on every screen, Workout fitting a phone mid-ride, and the numbers following the sync; and the flow around a ride: the Trainer / Outside switch, the review, laps, radar, starting and ending by itself, and sending with and without signal). CI runs both. This is a personal analysis tool, not medical advice.

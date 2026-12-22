@@ -62,6 +62,14 @@ class Store:
             self.put_activity(parse(json.loads(raw)), json.loads(raw))
         return len(rows)
 
+    def reparse_days(self, parse) -> int:
+        """Re-normalize every stored day from its raw record, for a day parser that learned a field."""
+        rows = self.db.execute("SELECT date, raw FROM wellness WHERE raw IS NOT NULL").fetchall()
+        for day, raw in rows:
+            r = json.loads(raw)
+            self.put_day(day, parse(r.get("summary"), r.get("sleep")), r)
+        return len(rows)
+
     def prefixed(self, prefix: str) -> dict[str, str]:
         """Every kv value whose key starts with `prefix`, keyed by the rest of the key."""
         return {k[len(prefix):]: v for k, v in self.db.execute("SELECT key, value FROM kv WHERE key >= ? AND key < ?", (prefix, prefix + "\uffff"))}

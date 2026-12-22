@@ -37,7 +37,7 @@ bottle_oz = 24
 
 # The trainer season, every year: sessions in this window are written as Zwift / MyWoosh workouts, and rides
 # recorded there (Strava "Virtual Ride", or a name with one of the apps in it) are counted as indoor.
-[indoor]
+[indoor]                  # the default; the app's Trainer / Outside switch overrides it for a day or a season (fitness/venue.py)
 start = "12-01"           # month-day
 end = "02-28"             # inclusive; Feb 29 is included in leap years
 apps = ["zwift", "mywoosh"]
@@ -95,7 +95,7 @@ start_ll = [42.65, -85.29]   # Hastings: a loop, so no finish point
 label = "Killer · 62 mi"
 km = 100
 climbing_ft = 4000
-hours = 3.75
+hours = 3.75              # until you've finished it: then your own times, scaled to the distance, take over
 target_ctl = 70
 long_ride_h = 4.0
 taper_days = [8, 14]
@@ -119,7 +119,7 @@ km_each_way = 30
 climb_m = [10, 50]        # gain riding in, riding home
 days = ["tue", "thu", "wed", "mon", "fri"]   # the days you can commute, most preferred first
 per_week = [1, 3]         # fewest and most commute days a week the planner will book
-winter = false            # true = keep commuting through the [indoor] trainer season
+winter = false            # true = keep commuting through the [indoor] trainer season (the app's Outside switch does too)
 
 # The bike, for the upkeep reminders (fitness/bike.py) and Silca's pressure calculator. Distance and ride time come
 # from your rides; a wet ride (from the weather history) makes the chain due at once. Mark jobs done in the app.
@@ -158,4 +158,5 @@ fuel_every_min = 20       # eat/drink reminder interval; 0 turns it off
 garmin_tokens = "~/.garminconnect"
 history_days = 400        # first Garmin sync reaches back this far
 resync_days = 3           # recent days fetched again every sync (sleep and body battery settle late)
-upload_phone_rides = true # a ride only ride mode recorded goes up to Garmin Connect (6 h after it ends, if the watch has no copy)
+upload_phone_rides = true # a ride ride mode recorded goes up to Garmin Connect (and from there Strava) as soon as you tap End
+upload_wait_min = 0       # hold that upload back this long, for a watch that records the same ride but syncs late: 0 = send at once

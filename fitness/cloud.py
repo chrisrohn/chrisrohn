@@ -21,11 +21,11 @@ import os
 import re
 import time
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from fitness import bike, build, config, feel, rides
+from fitness import bike, build, config, feel, rides, venue
 from fitness.store import Store
 
 CODE_WAIT_S = 600          # how long a sign-in waits for the code Garmin emailed
@@ -294,6 +294,11 @@ def run(cfg: dict, action: str = "sync", code: str = "", out: Path = Path("."), 
                 print(f"Feel: {feel.save(store, code, today or date.today())} saved")
             except Exception as e:
                 errors["feel"] = f"your check-in wasn't saved: {_why(e)}"
+        elif action == "service" and code.startswith(venue.PREFIX):   # the app's trainer / outside switch
+            try:
+                print(f"Riding {venue.save(store, code, today or date.today())}")
+            except Exception as e:
+                errors["venue"] = f"your trainer / outside choice wasn't saved: {_why(e)}"
         elif action == "service" and code.startswith(rides.PREFIX):   # a ride recorded in ride mode
             try:
                 print(f"Ride: {rides.save(store, code)} saved")
@@ -308,12 +313,14 @@ def run(cfg: dict, action: str = "sync", code: str = "", out: Path = Path("."), 
             if rides.reconcile(store):
                 print("Ride: the phone's power added to the watch's record")
             if cfg["sync"].get("upload_phone_rides", True) and "garmin" not in errors and (tokens / "garmin_tokens.json").exists():
-                for name in rides.upload_pending(store, datetime.now(), lambda path: garmin.upload(cfg, path)):
+                for name in rides.upload_pending(store, datetime.now(), lambda path: garmin.upload(cfg, path),
+                                                 timedelta(minutes=cfg["sync"].get("upload_wait_min", 0))):
                     print(f"Ride: {name} uploaded to Garmin Connect")
         except Exception as e:   # never fails the sync
             errors.setdefault("ride", f"the phone's rides: {_why(e)}")
-        ride_ids = rides.recent_ids(store)
+        ride_ids, ride_uploads = rides.recent_ids(store), rides.uploads(store)
         felt = feel.load(store, today or date.today())
+        cfg = {**cfg, "venue": venue.load(store, today or date.today())}
         bike_state = bike.state(store, today or date.today())
         traces = store.prefixed("stream:")
         try:
@@ -356,8 +363,9 @@ def run(cfg: dict, action: str = "sync", code: str = "", out: Path = Path("."), 
         "push": {**(push or {}), "error": errors.get("push")},
         "bike": {"error": errors.get("bike")},
         "feel": {"error": errors.get("feel")},
+        "venue": {"error": errors.get("venue")},
         "ride": {"error": errors.get("ride")},
-        "rides": ride_ids,
+        "rides": ride_ids, "uploads": ride_uploads,
         "error": errors.get("build"),
     }
     (out / STATUS_FILE).write_text(json.dumps(status, indent=2))
