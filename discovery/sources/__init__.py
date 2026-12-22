@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from importlib import import_module
 
@@ -47,58 +48,67 @@ def flag_silent(today: date | None = None) -> list[str]:
 
 # The order is the order they run in, against one time budget (`sources.time_budget_minutes`). The quick sources go
 # first, the new-act source among them, so a slow day never leaves them out; the three artist watches go last
-# because they are the slow ones and keep a cursor, so what they do not reach today is simply tomorrow's first.
-# (Until 2026-11-05 the watches ran in the middle and spent the budget: lastfm_similar, nts, reddit, difm and
-# mixcloud were left out, and the day had 9 cards by new acts instead of ~120.)
+# because they are the slow ones. (Until 2026-11-05 the watches ran in the middle and spent the budget:
+# lastfm_similar and difm were left out, and the day had 9 cards by new acts instead of ~120.)
+# Removed 2026-12-22, none having given the feed a card in three months: reddit (its API answers 403), nts, mixcloud
+# and the YouTube channel feeds (they answer, with nothing in the window that fits).
 SOURCE_MODULES = {
     "listenbrainz_fresh": "listenbrainz",
     "lastfm_similar": "lastfm_similar",
     "kept_releases": "kept_releases",
     "musicbrainz_tags": "musicbrainz",
     "bandcamp": "bandcamp",
-    "youtube_channels": "youtube_channels",
     "listenbrainz_playlists": "lb_playlists",
     "radio": "radio",
     "rss": "rss",
     "spotify": "spotify",
     "apple_music": "apple_music",
-    "nts": "nts",
-    "reddit": "reddit",
     "difm": "difm",
-    "mixcloud": "mixcloud",
     "deezer": "deezer",
     "ytmusic_artists": "ytmusic_artists",
     "musicbrainz_artists": "musicbrainz_artists",
 }
-PER_FEED_HEALTH = {"rss", "youtube_channels", "radio", "nts", "reddit", "apple_music", "difm", "mixcloud", "lastfm_similar", "bandcamp"}   # these report for themselves (per feed / show / sub, or with their own error)
+PER_FEED_HEALTH = {"rss", "radio", "apple_music", "difm", "lastfm_similar", "bandcamp"}   # these report for themselves (per feed / channel, or with their own error)
+# The artist watches ask three different services, each at its own pace, so they run side by side: one after another
+# they took 11 minutes and MusicBrainz, the last, never got through its share.
+WATCHES = ("deezer", "ytmusic_artists", "musicbrainz_artists")
+
+
+def _run(key: str, cfg: dict, profile: dict, http, deadline: Deadline | None) -> list[Item]:
+    """One source's items; a failure or a spent budget is that source's own, and is said in ⚙ feed health."""
+    if deadline is not None and deadline.expired:
+        log.warning("source %s: the source time budget is spent; left for the next run", key)
+        report(key, False, error="time budget spent; next run")
+        return []
+    try:
+        fetch: Callable = import_module(f".{SOURCE_MODULES[key]}", __name__).fetch
+        got = fetch(cfg, profile, http)
+        log.info("source %s: %d items", key, len(got))
+        if key not in PER_FEED_HEALTH:
+            report(key, True, kept=len(got))
+        return got
+    except Exception as exc:  # noqa: BLE001
+        log.exception("source %s failed: %s", key, exc)
+        report(key, False, error=str(exc))
+        return []
+    finally:
+        http.save()
 
 
 def run_sources(cfg: dict, profile: dict, http, deadline: Deadline | None = None) -> list[Item]:
-    """Every enabled source in turn, within `deadline`. A source that would start after the budget is spent is left
-    for the next run and says so in ⚙ feed health; the three artist-watch sources check the same budget inside
-    their own loops (through `http.deadline`) and keep their cursor where they stopped, so nobody is skipped."""
+    """Every enabled source within `deadline`: the quick ones in turn, then the artist watches (WATCHES) side by side.
+    The items come back in SOURCE_MODULES order whichever finished first. A source that would start after the budget
+    is spent is left for the next run; the watches check the same budget inside their own loops (`http.deadline`)."""
     items: list[Item] = []
     http.deadline = deadline
-    for key, modname in SOURCE_MODULES.items():
-        scfg = (cfg.get("sources") or {}).get(key) or {}
-        if not scfg.get("enabled"):
-            continue
-        if deadline is not None and deadline.expired:
-            log.warning("source %s: the source time budget is spent; left for the next run", key)
-            report(key, False, error="time budget spent; next run")
-            continue
-        try:
-            mod = import_module(f".{modname}", __name__)
-            fetch: Callable = mod.fetch
-            got = fetch(cfg, profile, http)
-            log.info("source %s: %d items", key, len(got))
-            items.extend(got)
-            if key not in PER_FEED_HEALTH:
-                report(key, True, kept=len(got))
-        except Exception as exc:  # noqa: BLE001
-            log.exception("source %s failed: %s", key, exc)
-            report(key, False, error=str(exc))
-        finally:
-            http.save()
+    enabled = [k for k in SOURCE_MODULES if ((cfg.get("sources") or {}).get(k) or {}).get("enabled")]
+    for key in enabled:
+        if key not in WATCHES:
+            items.extend(_run(key, cfg, profile, http, deadline))
+    watches = [k for k in enabled if k in WATCHES]
+    if watches:
+        with ThreadPoolExecutor(max_workers=len(watches)) as pool:
+            for got in pool.map(lambda k: _run(k, cfg, profile, http, deadline), watches):
+                items.extend(got)
     flag_silent()
     return items

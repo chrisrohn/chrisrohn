@@ -525,7 +525,7 @@ def fill_from_backfill(items: list[Item], cfg: dict) -> tuple[list[Item], dict]:
     return fresh + take, {"fresh_playable": supply, "older": len(older), "used": len(take)}
 
 
-NAMED_FAMILIES = ("rss", "radio", "youtube", "reddit", "bandcamp", "apple")   # source families whose members have names of their own
+NAMED_FAMILIES = ("rss", "radio", "bandcamp", "apple")   # source families whose members have names of their own
 _PRIVATE_FIELDS = ("artist_mbids", "listen_count", "featuring", "remixer", "remix_kind", "blurb", "stated_year", "station_plays", "similar_to", "fit", "from_kept", "arrived")
 _PRIVATE_YT_FIELDS = ("title", "artists", "via", "albumBrowseId", "trackCount", "duration", "videoFrom", "albumType")
 

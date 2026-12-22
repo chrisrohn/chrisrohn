@@ -225,7 +225,10 @@ sources:
   deezer:
     enabled: true
     days: 45                 # look back for the editorial feeds (default 45; else listenbrainz_fresh.days); your artists' albums use the backfill window
-    top_artists: 500         # check the newest albums of your top N profile artists (of the kinds below, by affinity)
+    # check the newest albums of your top N profile artists (of the kinds below, by affinity). 500 until 2026-12-22: of
+    # the 2026 releases rated since September, acts 1-500 were kept 43%, 501-1500 36%, 1501-2000 30%, 2001-3000 14%
+    top_artists: 1500
+    workers: 4               # artists asked at once; the pace stays inside Deezer's 50 requests in 5 seconds
     # which profile artists count: the acts you play, the acts in your playlists, their associates. The playlist acts
     # were not watched before 2026-09-18, and they keep as well as the acts you play (42% with a few songs in the
     # library); the genre acts (Last.fm's top of a tag) were kept 5% of the time and are left to the tag matching
@@ -276,15 +279,6 @@ sources:
     max_items: 600
     pool_days: 45            # what the seeds named stays in the pool this long after a seed last named it …
     pool_max: 3000           # … the strongest fits first; the day is served from the pool (fits add up across runs)
-  # Curator / session channels on YouTube (no record labels: the feed follows artists and genres, not imprints).
-  # Free RSS per channel; wrong handles show up in ⚙ feed health.
-  youtube_channels:
-    enabled: true
-    days: 30                 # uploads older than this are ignored (default 30; else listenbrainz_fresh.days)
-    channels:
-      - { name: "Majestic Casual", channel: "@majesticcasual" }
-      - { name: "Eton Messy", channel: "@EtonMessy" }
-
   # ListenBrainz "Weekly Exploration" / "Weekly Jams" — free collaborative filtering. Make a ListenBrainz account,
   # import your Last.fm history (Settings → Import), then put the username here.
   listenbrainz_playlists:
@@ -301,36 +295,12 @@ sources:
     # SomaFM and DI.FM only tell the last hour or so. The `spins` job of discover.yml asks every hour and logs the
     # plays (data/cache/spins.json, kept by actions/cache, not committed); a build reads the last `log_days` of it.
     log_days: 2
-  # NTS Radio: the tracklists of the newest episodes of the shows below (aliases from nts.live/shows/<alias>);
-  # only plays by profile artists are kept, as sightings dated by the broadcast.
-  nts:
-    enabled: true
-    days: 14                 # episodes older than this are skipped (default 14; else listenbrainz_fresh.days)
-    episodes_per_show: 2
-    # aliases that 404 are dropped rather than retried daily: balearic-breakfast, charlie-bones, the-do-you-show
-    # (2026-09-08). Check the alias in the nts.live/shows/<alias> URL before adding one back.
-    shows: [moxie, bullion]
   # DI.FM channel play logs (AudioAddict's public API, no key): the recent plays of each channel, profile-matched like
   # SomaFM. Channel keys from di.fm URLs, e.g. di.fm/indiedance; a key the network does not list shows up in ⚙ →
   # feed health. Every play is a sighting dated by its airtime.
   difm:
     enabled: true
     channels: [indiedance, nudisco, electropop, synthwave]
-  # Mixcloud tracklists: the newest uploads of the shows below (the user from the mixcloud.com/<user> URL), the tracks
-  # the uploader filed (or the "Artist - Title" lines of the description). Beats In Space (Tim Sweeney, WNYU) posts
-  # every episode as bisradio. Only plays by profile artists are kept, as sightings dated by the upload.
-  mixcloud:
-    enabled: true
-    days: 14                 # uploads older than this are skipped (default 14; else listenbrainz_fresh.days)
-    episodes_per_show: 3
-    shows:
-      - { name: "Beats In Space", user: bisradio }
-  # Music subreddits: "Artist - Song [genre] (year)" link posts to YouTube / Bandcamp / SoundCloud / Spotify.
-  reddit:
-    enabled: true
-    days: 7                  # posts older than this are skipped (default 7; else listenbrainz_fresh.days)
-    min_score: 5
-    subreddits: [indieheads, listentothis, futurefunkairlines, nudisco]
   # Apple Music storefront charts (RSS marketing tools JSON): kept when the artist is in the profile or a genre matches.
   apple_music:
     enabled: true
@@ -356,9 +326,10 @@ sources:
     # Feeds are fetched 6 at a time with conditional GETs (ETag / Last-Modified kept in data/cache/feed_etags.json).
     # Headlines shaped like `Artist – "Song"` become playable cards; other posts are kept only if they mention a
     # profile artist. Dead or noisy feeds show up in ⚙ → feed health on the site; prune freely.
+    # Removed 2026-12-22, all failing and at most one keep between them since September: Le Visiteur (526), Data
+    # Transmission (503), EARMILK (403), Gold Flake Paint (TLS), Under the Radar (404), KCRW's Top Tune (429).
     feeds:
       # --- disco / nu-disco / indie dance / balearic (closest to the station) ---
-      - { name: "Le Visiteur", url: "https://levisiteuronline.com/feed/" }                 # 526 on 2026-09-05 (origin TLS); retrying
       - { name: "Ransom Note", url: "https://www.theransomnote.com/feed/" }
       # - { name: "Test Pressing", url: "https://testpressing.org/feed/" }              # returns HTML, not a feed (2026-09-05)
       - { name: "Music Is My Sanctuary", url: "https://musicismysanctuary.com/feed/" }   # 415 with the old User-Agent; browser UA now
@@ -367,7 +338,6 @@ sources:
       - { name: "Bolting Bits", url: "https://boltingbits.com/feed/" }
       - { name: "Magnetic Magazine", url: "https://www.magneticmag.com/feed/" }
       - { name: "When We Dip", url: "https://whenwedip.com/feed/" }
-      - { name: "Data Transmission", url: "https://datatransmission.co/feed/" }
       - { name: "Electronic Groove", url: "https://electronicgroove.com/feed/" }
       - { name: "XLR8R", url: "https://xlr8r.com/feed/" }
       - { name: "Mixmag", url: "https://mixmag.net/rss.xml" }
@@ -377,19 +347,16 @@ sources:
       - { name: "Nialler9", url: "https://nialler9.com/feed/" }
       # - { name: "Indie Shuffle", url: "https://www.indieshuffle.com/feed/" }           # returns HTML, not a feed (2026-09-05)
       - { name: "Stereofox", url: "https://www.stereofox.com/feed/" }
-      - { name: "EARMILK", url: "https://earmilk.com/feed/" }                           # 403 with the old User-Agent; browser UA now
       - { name: "Atwood Magazine", url: "https://atwoodmagazine.com/feed/" }
       - { name: "Various Small Flames", url: "https://varioussmallflames.co.uk/feed/" }
       - { name: "Obscure Sound", url: "https://obscuresound.com/feed/" }
       - { name: "Beats Per Minute", url: "https://beatsperminute.com/feed/" }
       # - { name: "Post-Trash", url: "https://post-trash.com/home?format=rss" }         # 400 (2026-09-05): find the Squarespace feed URL
-      - { name: "Gold Flake Paint", url: "https://goldflakepaint.co.uk/feed/" }         # TLS error on 2026-09-05; retrying
       # - { name: "The Wild Honey Pie", url: "https://www.thewildhoneypie.com/feed/" }  # 404 (2026-09-05): feed moved
       - { name: "Aquarium Drunkard", url: "https://aquariumdrunkard.com/feed/" }
       # - { name: "The Line of Best Fit", url: "https://www.thelineofbestfit.com/rss" } # 404 (2026-09-05): feed moved
       - { name: "Loud and Quiet", url: "https://www.loudandquiet.com/feed/" }
       - { name: "Clash", url: "https://www.clashmusic.com/feed/" }
-      - { name: "Under the Radar", url: "https://www.undertheradarmag.com/rss/news" }   # 415 with the old User-Agent; browser UA now
       # --- big tents (lots of news; the artist filter keeps them useful) ---
       - { name: "Pitchfork Best New Tracks", url: "https://pitchfork.com/feed/feed-track-reviews/rss" }
       # - { name: "Pitchfork Best New Music", url: "https://pitchfork.com/feed/feed-best-new/rss" }   # 404 (2026-09-05): feed moved
@@ -399,7 +366,6 @@ sources:
       # - { name: "The FADER", url: "https://www.thefader.com/rss.xml" }                # 404 (2026-09-05): feed moved
       # --- radio + curated ---
       # - { name: "KEXP Song of the Day", url: "https://www.kexp.org/podcasts/song-of-the-day/feed.xml" }   # 410 Gone: podcast retired
-      - { name: "KCRW Today's Top Tune", url: "https://www.kcrw.com/music/shows/todays-top-tune/rss" }
       - { name: "Bandcamp Daily", url: "https://daily.bandcamp.com/feed" }
       # - { name: "Hype Machine Popular", url: "https://hypem.com/feed/popular/1/feed.xml" }   # 1 entry, never a track (2026-09-05)
       # - { name: "Hype Machine Latest", url: "https://hypem.com/feed/latest/all/1/feed.xml" }  # 1 entry, never a track (2026-09-05)

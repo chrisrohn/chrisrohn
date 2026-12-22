@@ -892,7 +892,7 @@ body.offline .art, body.offline .dart, body.offline .thumbs, body.offline .deck-
 .btn.shuffle.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 3px 3px 0 var(--ink); }
 @media (max-width: 760px) { .chips { padding: 8px 12px 0; } .offline { padding: 8px 12px; } .intro { padding: 14px 36px 12px 14px; box-shadow: 5px 5px 0 var(--accent); } }
 .restore-note { border-bottom: 1px solid var(--rule); border-top: 0; }
-.src.reddit { border-left-color: #ff4500; } .src.apple { border-left-color: #fc3c44; } .src.nts { border-left-color: var(--blue); }
+.src.apple { border-left-color: #fc3c44; }
 body:not(.curator) .owner-only, body.guest .owner-only { display: none !important; }
 #s-gh-token { width: 100%; }
 

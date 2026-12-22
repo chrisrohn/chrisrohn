@@ -471,33 +471,18 @@ def test_rohn_standard_notation():
     assert a.to_dict()["display_title"] == "Keep Moving feat. Nao (Purple Disco Machine Remix)"
 
 
-def test_youtube_channel_feed_and_radio(monkeypatch, sandbox):
-    import discovery.sources.youtube_channels as yc
-    from discovery.sources import HEALTH, radio, youtube_channels
-    monkeypatch.setattr(yc, "CACHE", sandbox / "data" / "cache" / "yt_channels.json")
+def test_radio_keeps_plays_by_profile_artists(sandbox):
+    from discovery.sources import radio
 
     today = date.today()
-    atom = f"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xt/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/">
-      <entry><yt:videoId>abc123def45</yt:videoId><title>Jungle - Keep Moving (Official Video)</title><published>{today.isoformat()}T10:00:00+00:00</published><author><name>Toy Tonics</name></author><media:group><media:thumbnail url="https://i/t.jpg"/></media:group></entry>
-      <entry><yt:videoId>zzz</yt:videoId><title>Toy Tonics Podcast #12 (DJ Set)</title><published>{today.isoformat()}T10:00:00+00:00</published></entry>
-    </feed>"""
-
     class FakeHttp:
         def get(self, url, **kw):
-            if "youtube.com/@" in url:
-                return '<html>"externalId":"UCabcdefghijklmnopqrstu"</html>'
-            if "videos.xml" in url:
-                return atom
             if "kexp" in url:
                 return {"results": [{"artist": "Roosevelt", "song": "Lovers", "album": "Polydans", "release_date": today.isoformat()},
                                     {"artist": "Nobody", "song": "Old", "release_date": "1999-01-01"}]}
             return "<songs><song><artist>Jungle</artist><title>Back On 74</title><album>Volcano</album></song><song><artist>Stranger</artist><title>x</title></song></songs>"
 
     cfg = _cfg()
-    cfg["sources"]["youtube_channels"]["channels"] = [{"name": "Toy Tonics", "channel": "@toytonics"}]
-    got = youtube_channels.fetch(cfg, PROFILE, FakeHttp())
-    assert len(got) == 1 and got[0].youtube["videoId"] == "abc123def45" and got[0].artist == "Jungle" and got[0].title == "Keep Moving"
-    assert HEALTH["youtube:Toy Tonics"]["kept"] == 1
     cfg["sources"]["radio"]["somafm"] = ["indiepop"]
     r = radio.fetch(cfg, PROFILE, FakeHttp())
     names = {(i.artist, i.title) for i in r}
