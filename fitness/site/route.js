@@ -98,23 +98,36 @@
 
   // ── the services ──────────────────────────────────────────────────────────────────────────────────────────
   const ROUTER = "https://brouter.de/brouter", BUILTIN = { gravel: "gravel", climb: "trekking", open: "fastbike-verylowtraffic", quiet: "fastbike-verylowtraffic" };
+  // the router is a free public one that turns away a burst (a refusal a page can't read: it looks like a lost connection), so
+  // requests start a little apart, and one it refuses waits and asks again
+  let slot = 0;
+  async function ask(url, ms, init = {}) {
+    for (let go = 0; ; go++) {
+      const at = Math.max(Date.now(), slot); slot = at + 700;
+      await new Promise(ok => setTimeout(ok, at - Date.now()));
+      let r = null, text = "";
+      try { r = await timed(url, ms, init); text = await r.text(); } catch (e) { if (go >= 3 || !navigator.onLine || /** @type {any} */ (e).name === "AbortError") throw Object.assign(new Error("router"), { down: true }); }
+      if (r && (go >= 3 || !([403, 429, 503].includes(r.status) || /watchdog/.test(text.slice(0, 200))))) { if ([403, 429, 502, 503, 504].includes(r.status)) throw Object.assign(new Error("router"), { down: true }); return { ok: r.ok, status: r.status, text }; }
+      slot = Math.max(slot, Date.now() + 2000 * (go + 1) ** 1.5);
+    }
+  }
   const uploads = new Map();   // the planner's own road preferences, given to the router once per visit
   function roads(style) {
     const key = `${style}:${A.paved}`;
     if (!uploads.has(key)) uploads.set(key, (async () => {
       for (const crossing of [true, false]) {   // a router with older map data doesn't know crossings: ask again without them
-        const r = await timed(`${ROUTER}/profile`, 20000, { method: "POST", body: E.profile({ style, paved: A.paved, crossing }) });
-        const j = await r.json();
+        const r = await ask(`${ROUTER}/profile`, 20000, { method: "POST", body: E.profile({ style, paved: A.paved, crossing }) });
+        const j = JSON.parse(r.text);
         if (r.ok && !j.error && /^custom_\d+$/.test(j.profileid)) return j.profileid;
       }
       throw new Error("profile");
-    })().catch(() => BUILTIN[style] || "trekking"));   // its own low-traffic and gravel profiles stand in
+    })().catch(e => { if (e.down) { uploads.delete(key); throw e; } return BUILTIN[style] || "trekking"; }));   // its own low-traffic and gravel profiles stand in
     return uploads.get(key);
   }
   const io = {
     async route(points, nogos, style, walls = []) {
-      const r = await timed(`${C.brouterVia(points, await roads(style)).replace("&timode=3", "")}${nogos.length ? `&nogos=${nogos.map(g => `${g.lon.toFixed(6)},${g.lat.toFixed(6)},${Math.round(g.r)}`).join("|")}` : ""}${walls.length ? `&polylines=${walls.map(w => w.map(p => `${p.lon.toFixed(5)},${p.lat.toFixed(5)}`).join(",")).join("|")}` : ""}`, 45000);
-      const text = await r.text();
+      const r = await ask(`${C.brouterVia(points, await roads(style)).replace("&timode=3", "")}${nogos.length ? `&nogos=${nogos.map(g => `${g.lon.toFixed(6)},${g.lat.toFixed(6)},${Math.round(g.r)}`).join("|")}` : ""}${walls.length ? `&polylines=${walls.map(w => w.map(p => `${p.lon.toFixed(5)},${p.lat.toFixed(5)}`).join(",")).join("|")}` : ""}`, 45000);
+      const text = r.text;
       if (!r.ok || !text.trimStart().startsWith("{")) throw new Error(text.slice(0, 200) || `router ${r.status}`);
       return JSON.parse(text);
     },
@@ -155,7 +168,8 @@
       const got = await E.plan({ start: from, goal, style: A.kind, paved: A.paved, laps: A.laps, you, avoid, through, wind: await wind(from), turn }, io,
         (best, note) => { if (me !== run) return; const cur = rides[on] && rides[on].raw; rides = best; on = Math.max(0, best.findIndex(r => r.raw === cur)); msg(note); paintRides(); drawRides(); }, () => me !== run);
       if (me !== run) return;
-      rides = got; on = 0; msg(got.length ? "" : "Nothing the right size came back from here. Try another distance or start."); paintRides();
+      const flat = got.length && got[0].fit && A.land === "auto" && got[0].land === "road" && E.terrainFor(E.efforts(d.steps)) === "hill";
+      rides = got; on = 0; msg(flat ? "No hill near here is long enough for these efforts, so they're on the clearest road." : got.length ? "" : "Nothing the right size came back from here. Try another distance or start."); paintRides();
       document.body.classList.toggle("found", got.length > 0);
       if (M.map) M.map.resize();
       drawRides(true);
@@ -176,7 +190,7 @@
     add("Dirt and gravel", s.dirt / T < 0.01 ? "None mapped" : `${pct(s.dirt / T)} · ${dist(s.dirt)}`);
     add("Main road", s.major < 30 ? "None" : `${short(s.major)}${s.major > s.longestMajor + 60 ? `, ${short(s.longestMajor)} at most in one go` : ""}`, s.longestMajor > 1200);
     const X = s.crossings + s.litCrossings, bad = [...new Set(s.halts.filter(h => h.kind === "cross" && h.road).map(h => h.road))].slice(0, 3).join(", ");
-    add("Main-road crossings", !s.checked ? (s.crossings ? `${s.crossings} without a light (not double-checked)` : "Not checked") : !X ? "None" : s.crossings ? `${s.litCrossings} of ${X} at a light${bad ? `, none at ${bad}` : ""}` : X === 1 ? "1, at a light" : `All ${X} at a light`, s.crossings > 0);
+    add("Main-road crossings", !s.checked ? (s.crossings ? `${s.crossings} without a light (not double-checked)` : s.guessed ? "No busy one without a light (not double-checked)" : "Not checked") : !X ? "None" : s.crossings ? `${s.litCrossings} of ${X} at a light${bad ? `, none at ${bad}` : ""}` : X === 1 ? "1, at a light" : `All ${X} at a light`, s.crossings > 0);
     const some = (n, one) => `${n || "No"} ${one}${n === 1 ? "" : "s"}`;
     add("On the way (as mapped)", `${some(s.stops, "stop sign")}, ${some(s.lights, "light").toLowerCase()}`);
     for (const l of r.laps) add(l.stretch ? "Clear stretch" : "The hill", l.stretch ? `${dist(l.len)}, ridden ${l.n} times` : `${dist(l.len)}, ${high(l.gain)} up${l.len ? ` (${pct(l.gain / l.len)})` : ""}, ${l.n} times`);

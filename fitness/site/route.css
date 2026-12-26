@@ -22,6 +22,7 @@ body.finder { --tap: 44px; }
 #ask-form { display: grid; gap: var(--sp-3); }
 .seg.wide { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .seg.wide[hidden] { display: none; }
+.seg.wide .chip[hidden] + .chip { border-left: 1.5px solid var(--ink); }
 .seg.wide .chip { padding: 0 var(--sp-1); }
 .fpanel .chip.primary { background: var(--ink); color: var(--page); }
 .fpanel .chip.primary:hover { background: var(--accent-ink); border-color: var(--accent-ink); color: var(--page); }

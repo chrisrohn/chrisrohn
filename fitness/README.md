@@ -589,9 +589,11 @@ keeps it with your routes; **GPX** takes it anywhere. *Show me others* looks rou
   quiet ones, and a long stretch on one sinks a ride in the ranking. Motorways and private roads are out.
 - **Crossing main roads at a light.** Each ride's main-road crossings are looked up in OpenStreetMap. If one has no light,
   the road is closed to the router for 2.5 km either way except at its lights, and the ride is asked for again. A crossing
-  that still has none is marked on the map, listed, and called out by ride mode as you come up to it.
+  that still has none is marked on the map, listed, and called out by ride mode as you come up to it. When OpenStreetMap's
+  lookup is busy, BRouter's own estimate of each crossing stands in, and the ride says *not double-checked*.
 - **Most climb.** It samples the ground round the start for the high places (Open-Meteo), tries a tour of them and a trip
-  straight to the best, and fills the distance with **laps of the best hill** when that climbs more. Laps only go on roads
+  straight to the best, and fills the distance with **laps of the best hills** (up to
+  three, a dozen times each at most) when that climbs more. Laps only go on roads
   that run both ways, away from main roads, never across one. *Options* turns laps off.
 - **Most dirt** puts gravel and dirt roads ahead of pavement. *Options → Stay on pavement* does the reverse.
 - **Your time.** `build.past_rides` sends the last year's outdoor road and gravel rides (up to 40) as bare numbers: distance,
@@ -600,7 +602,7 @@ keeps it with your routes; **GPX** takes it anywhere. *Show me others* looks rou
   the lights and stops on the way are added, and with fewer than five rides it uses your FTP and weight.
 - **Workouts.** The efforts are laid on the road: where each starts, whether anything interrupts it, how far you can see.
   Short, very hard efforts go up a hill (repeated if need be); longer ones go where there are few stops, junctions, bends
-  and crests. An effort may wait for a better stretch, up to 25 minutes across the ride. Ride mode calls out each one's
+  and crests. With no hill long enough nearby, *Best fit* uses the clearest road and says so. An effort may wait for a better stretch, up to 25 minutes across the ride. Ride mode calls out each one's
   start and end.
 - **Your own knowledge.** Tap the map to **start here**, **ride through** a place or **avoid** one. Avoided places stay
   avoided until you remove them. On a windy day the ride heads out into it.

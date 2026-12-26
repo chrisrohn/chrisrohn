@@ -7,6 +7,7 @@ import { DATA, watch, axe } from "./fixtures.mjs";
 import * as W from "./roads.mjs";
 
 test.use({ baseURL: "http://127.0.0.1:8766" });
+test.describe.configure({ mode: "parallel" });   // the page spaces its requests out, so its tests mostly wait
 
 const g = /** @type {any} */ (globalThis);
 g.self = g;
@@ -92,6 +93,13 @@ test.describe("the planner's engine", () => {
     expect(road.fit.missed).toBe(0);
     expect(road.fit.clean).toBeGreaterThanOrEqual(2);
     for (const e of road.fit.efforts) expect(e.sight).toBeGreaterThan(0.7);
+    // no hills in reach: the clearest road instead, unless hills were asked for
+    const flat = { route: async (p, n, s, walls) => { const j = W.route(p, n, E.profile({ style: s }), walls); for (const c of j.features[0].geometry.coordinates) c[2] = 250; return j; }, heights: async p => p.map(() => 250) };
+    const level = (await plan({ goal: { kind: "workout", steps: VO2 } }, flat)).rides;
+    expect(level[0].land).toBe("road");
+    expect(level[0].fit.missed).toBe(0);
+    expect(level[0].fit.clean).toBeGreaterThanOrEqual(4);
+    expect((await plan({ goal: { kind: "workout", steps: VO2, terrain: "hill" } }, flat)).rides[0].land).toBe("hill");
     // short on-offs stay together: one stretch of road for the set
     expect(E.efforts([step(10, "z2", "Warm-up"), ...Array.from({ length: 16 }, (_, i) => step(0.5, i % 2 ? "z1" : "max", "30 s")), step(10, "z1", "Cool-down")]).filter(i => i.hard)).toHaveLength(1);
     // the marks ride mode calls out sit where they belong, laps or not
@@ -154,11 +162,12 @@ test.describe("the planner's engine", () => {
 
 const H = { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" };
 /** The services, over the county. `old`: a router whose map data doesn't know crossings. @param {import("@playwright/test").Page} page */
-async function world(page, { old = false, down = false } = {}) {
+async function world(page, { old = false, down = false, refuse = 0 } = {}) {
   const calls = { profiles: [], routes: [], osm: 0 }, profiles = new Map(), ctx = page.context(), json = o => ({ status: 200, headers: H, body: JSON.stringify(o) });
   const points = s => s.split("|").map(x => { const [lon, lat, r] = x.split(",").map(Number); return { lon, lat, r }; });
   await ctx.route("https://brouter.de/**", r => {
     const u = new URL(r.request().url());
+    if (refuse-- > 0) return r.fulfill({ status: 403, body: "Forbidden" });   // no CORS header: the page only sees a failed request
     if (down) return r.fulfill({ status: 503, headers: H, body: "" });
     if (u.pathname === "/brouter/profile") {
       const text = r.request().postData() || "", id = `custom_${1000 + calls.profiles.length}`;
@@ -255,7 +264,18 @@ test.describe("the planner's page", () => {
     await expect(page.locator("#pins li")).toHaveCount(0);
   });
 
+  test("a router that turns a burst away is asked again, a little later", async ({ page }) => {
+    const calls = await world(page, { refuse: 2 });
+    await setUp(page, { ...CFG, days: [] });
+    await page.goto("/route.html");
+    await page.locator("#find").click();
+    await found(page);
+    await expect(page.locator("#rides > li")).toHaveCount(3);
+    expect(calls.profiles).toHaveLength(1);
+  });
+
   test("an older router, no router, no location: it says what to do", async ({ page, context }) => {
+    test.setTimeout(75_000);   // it asks a silent router four times before giving up
     const calls = await world(page, { old: true });
     await setUp(page, { ...CFG, days: [] });
     await page.goto("/route.html");
@@ -268,7 +288,7 @@ test.describe("the planner's page", () => {
     await world(bare, { down: true });
     await bare.goto("/route.html");
     await bare.locator("#find").click();
-    await expect(bare.locator("#msg")).toContainText("The route service didn't answer");
+    await expect(bare.locator("#msg")).toContainText("The route service didn't answer", { timeout: 60_000 });
     await bare.evaluate(() => localStorage.removeItem("fitness-ride-home"));
     await bare.reload();
     await bare.locator("#find").click();

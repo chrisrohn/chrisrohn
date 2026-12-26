@@ -85,7 +85,7 @@ assign fast =
   else if maxspeed=70              then 0.2
   else if maxspeed=80              then 0.4
   else if maxspeed=90|100          then 0.6
-  else if maxspeed=110|120|130|105 then 1.2
+  else if maxspeed=110|120|130     then 1.2
   else 0
 assign wide = if ( and mainroad lanes=3|4|5|6|7 ) then 1.5 else 0
 assign busy = multiply ( add traffic add fast wide ) ( if lane then 0.6 else 1 )
@@ -219,7 +219,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
   /** Everything the ride is made of. `osm` (crossings()) replaces the router's guess at busy crossings once it's been checked. */
   function survey(raw, route, osm = null) {
     const pts = raw.points, cum = cumOf(pts), total = cum[cum.length - 1], n = pts.length;
-    const S = { total, quiet: 0, dirt: 0, unknown: 0, rough: 0, major: 0, longestMajor: 0, bike: 0, traffic: 0, repeat: 0, halts: [], checked: !!osm };
+    const S = { total, quiet: 0, dirt: 0, unknown: 0, rough: 0, major: 0, longestMajor: 0, bike: 0, traffic: 0, repeat: 0, halts: [], checked: !!osm, guessed: pts.some(p => p.n && p.n.estimated_crossing_class) };
     const seen = new Set();
     let run = 0, gap = 0;
     for (let i = 1; i < n; i++) {
@@ -497,15 +497,18 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     }
     return !halts.some(h => (h.kind === "cross" || h.kind === "light") && h.along > from && h.along < to);
   }
-  /** Fills a short climbing ride up to its size with laps of its best one or two hills. `size(raw)` measures in the goal's own
+  /** Fills a short climbing ride up to its size with laps of its best hills (up to three, a dozen times each at most). `size(raw)` measures in the goal's own
    *  unit (metres or seconds). @returns {{raw: any, laps: {n: number, len: number, gain: number}[]}} */
   function fillWithClimbs(raw, want, size) {
     const route = C.analyze(raw), sv = survey(raw, route), have = size(raw), used = [];
     const hills = route.climbs.filter(c => c.gain >= 12 && canLap(raw, c.start, c.end, sv.halts)).sort((a, b) => b.gain / b.len - a.gain / a.len);
     if (!hills.length || have >= want * 0.97) return { raw, laps: [] };
-    const unit = c => Math.max(1, size(withLaps(raw, c.start, c.end, 1)) - have), pick = hills.slice(0, hills[1] && hills[1].gain / hills[1].len > 0.8 * hills[0].gain / hills[0].len ? 2 : 1);
+    const unit = c => Math.max(1, size(withLaps(raw, c.start, c.end, 1)) - have), rate = c => c.gain / unit(c), dozen = 11, pick = [];
     let left = want * 1.02 - have, out = raw;
-    const plan = pick.map((c, i) => { const n = clamp(Math.floor(left / (pick.length - i) / unit(c)), 0, 25); left -= n * unit(c); return { c, n }; });
+    // the best hill first; another shares the laps when it climbs nearly as well, or when a dozen of the first aren't enough
+    for (const c of hills.sort((a, b) => rate(b) - rate(a))) if (pick.length < 3 && (!pick.length || rate(c) > 0.8 * rate(pick[0]) || left > pick.reduce((a, p) => a + dozen * unit(p), 0) + unit(c))) pick.push(c);
+    const plan = pick.map((c, i) => { const n = clamp(Math.floor(left / (pick.length - i) / unit(c)), 0, dozen); left -= n * unit(c); return { c, n }; });
+    for (const p of plan) { const n = clamp(Math.floor(left / unit(p.c)), 0, dozen - p.n); p.n += n; left -= n * unit(p.c); }
     for (const { c, n } of plan.sort((a, b) => b.c.start - a.c.start)) if (n) { out = withLaps(out, c.start, c.end, n); used.push({ n: n + 1, len: c.len, gain: c.gain, grade: c.grade, lat: C.pointAt(route, c.start).lat, lon: C.pointAt(route, c.start).lon }); }
     return { raw: out, laps: used.reverse() };
   }
@@ -557,7 +560,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     if (req.paved) score += 4 * sv.dirt / T;
     if (fit) score += 1.7 * fit.cost;
     if (req.wind != null && !laps.length) score += 0.15 * Math.cos(rad(turnAngle(midOf(req.start, raw.points.slice(0, Math.ceil(raw.points.length / 3))), req.wind))) * -1;   // into the wind first
-    return { raw, route, sv, fit, secs, laps, score, osm, off, want };
+    return { raw, route, sv, fit, land: req.terrain, secs, laps, score, osm, off, want };
   }
   /** A name you'd say: "Quiet loop northwest", "6 × the hill to the east". */
   function title(r, req) {
@@ -610,7 +613,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
       if (!laps || (!hilly && !req.items)) return null;
       const rt = C.analyze({ name: "", points: raw.points, marks: [] });
       const co = course(raw, rt), halts = survey(raw, rt).halts;
-      const ways = req.items ? (measure(raw) < want * 1.1 ? [0, 1].map(more => lapsForWorkout(raw, co, you, halts, req.items, terrain, more)) : []) : [fillWithClimbs(raw, want, measure)];
+      const ways = req.items ? (measure(raw) < want * 1.1 ? [0, 1].map(more => lapsForWorkout(raw, co, you, halts, req.items, req.terrain, more)) : []) : [fillWithClimbs(raw, want, measure)];
       return ways.filter(l => l && l.laps.length).map(l => judge({ ...l.raw, line: raw.line }, req, null, l.laps)).filter(near).sort((a, b) => a.score - b.score)[0] || null;
     };
     let scale = 1;
@@ -643,6 +646,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     // the first one alone: it learns how far the roads here stretch a loop, so the rest come out the right size at once
     const short = laps && (hilly || req.items) ? 0.6 : 1;
     await attempt(dirs[0], 1);
+    if (!found.length && failed.some(e => e && e.down)) throw new Error("router");   // it isn't answering at all: say so now
     /** @type {any[]} */
     const hills = [], peaks = [];
     if (high) for (const h of high.filter(p => p.up >= 15 && hav(start, p) < D * 0.35).sort((a, b) => b.up - a.up)) if (peaks.length < 8 && peaks.every(o => hav(o, h) > 1500)) peaks.push(h);
@@ -666,6 +670,12 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     }
     if (stopped()) return [];
     if (!found.length) throw new Error(failed.length ? "router" : "none");
+    // no hill here long enough for the efforts (and none was insisted on): the same loops, judged as clear roads instead
+    if (req.items && terrain === "hill" && (!goal.terrain || goal.terrain === "auto") && !found.some(r => r.fit.efforts.length && r.fit.efforts.every(e => e.up >= 0.5))) {
+      req.terrain = "road";
+      const plain = found.filter(r => !r.laps.length);
+      found.splice(0, found.length, ...found.map(r => judge(r.raw, req, r.osm, r.laps)), ...plain.map(r => lapped(r.raw)).filter(Boolean));
+    }
 
     // main roads crossed without a light: look them up, and ask again with those roads closed except at their lights
     publish("Checking the main-road crossings…");
