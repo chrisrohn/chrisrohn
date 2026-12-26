@@ -234,7 +234,7 @@ def assemble(cfg: dict, days: dict[str, dict], raw_acts: list[dict], today: date
                 "elev_m": round(sum(a["elev_m"] for a in ytd))},
         "coverage": coverage,
         "ride": _with_guide({**ride_config(cfg, th, plan, wx, now, rec), "brief": _brief(t, rec, ready_today, form_now, plan, commute, th),
-                             "weight_kg": round(weight, 1) if weight else None, **_ride_power(pwr)}, races_soon, editions, th, form_now),
+                             "weight_kg": round(weight, 1) if weight else None, **_ride_power(pwr), "past": past_rides(acts, th, today)}, races_soon, editions, th, form_now),
         "commute": {**commute, "today": commute_today} if commute else None,
         "fuel": _fuel(cfg, plan, rec, commute_today, today, {**(profile or {}), **({"weight_kg": trend["kg"]} if trend else {})}, wx),
         "weight": trend,
@@ -665,6 +665,24 @@ def _coverage(days: dict[str, dict], today: date) -> list[dict]:
     return [{"field": f, "days": n, "of": total, "device": dev, "note": note} for f, n, dev, note in checks]
 
 
+def past_rides(acts: list[dict], th: dict, today: date, limit: int = 40) -> list[list]:
+    """The rides the route planner learns your speed from (site/route-core.js rider): the last year's outdoor road and gravel
+    rides, newest first, as [km, meters climbed, moving minutes, average HR as a share of threshold HR (0 if none), dirt 0/1].
+    Mountain biking is left out: singletrack says nothing about a road's speed. No dates, no places."""
+    out = []
+    for a in reversed(acts):
+        if len(out) >= limit or a["start"][:10] < _iso(today - timedelta(days=365)):
+            break
+        kind = str(a.get("kind") or "").lower()
+        if a["group"] != "ride" or a.get("indoor") or "mountain" in kind or "e-bike" in kind or "ebike" in kind:
+            continue
+        if (a.get("distance_m") or 0) < 8000 or (a.get("moving_s") or 0) < 1200:
+            continue
+        out.append([round(a["distance_m"] / 1000, 1), round(a.get("elev_m") or 0), round(a["moving_s"] / 60),
+                    round(a["avg_hr"] / th["lthr"], 2) if a.get("avg_hr") and th.get("lthr") else 0, int("gravel" in kind)])
+    return out
+
+
 def ride_config(cfg: dict, th: dict, plan: dict | None, wx: wxm.Wx | None = None, now: datetime | None = None, rec: dict | None = None) -> dict:
     """What ride mode needs, and nothing else: HR anchors, the next week of sessions with their steps, and the next
     day and a half of hourly weather (ride mode's fallback when it can't fetch the conditions where you are).
@@ -822,6 +840,7 @@ def ride_link(cfg: dict, ride: dict, local: str) -> str:
     """The ride page with the config deflated into the #fragment (never sent to a server; short enough for a QR code):
     the hosted page, or the local copy when no hosted page is configured. Either way the page itself holds no data."""
     base = app_url(cfg) or local
+    ride = {k: v for k, v in ride.items() if k != "past"}   # the planner's ride history too
     if (ride.get("race") or {}).get("course"):   # the race's course comes with the dashboard's data, not in a QR code
         ride = {**ride, "race": {k: v for k, v in ride["race"].items() if k != "course"}}
     return f"{base}{'ride.html' if base.endswith('/') else ''}#z={_pack(ride)}"
@@ -873,6 +892,15 @@ def ride_page(ride: dict | None = None) -> str:
     return csp(_inline(page, ride, "__RIDE_DATA__") if ride else page.replace("__RIDE_DATA__", ""))
 
 
+def route_page() -> str:
+    """The route planner: no data in it either; it reads what ride mode keeps on the phone, or a #z= link."""
+    page = (SITE_DIR / "route.html").read_text()
+    for token, name in (("/*__COMMON__*/", "common.js"), ("/*__STYLE__*/", "style.css"), ("/*__ROUTE_STYLE__*/", "route.css"),
+                        ("/*__RIDE_CORE__*/", "ride-core.js"), ("/*__ROUTE_CORE__*/", "route-core.js"), ("/*__ROUTE_APP__*/", "route.js")):
+        page = page.replace(token, (SITE_DIR / name).read_text())
+    return csp(page)
+
+
 def render_public_ride(out: Path | None = None) -> Path:
     """ride.html with no data in it, safe to host anywhere: it gets zones and sessions from the #z= link."""
     out = out or DIST_DIR / "public" / "ride.html"
@@ -899,6 +927,8 @@ def render(data: dict, out: Path | None = None, cfg: dict | None = None) -> Path
     out = out or DIST_DIR / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     ride_name = "ride.html" if out.name == "index.html" else f"{out.stem}-ride.html"
+    route_name = "route.html" if out.name == "index.html" else f"{out.stem}-route.html"
+    out.with_name(route_name).write_text(route_page())
     if data.get("ride"):
         out.with_name(ride_name).write_text(ride_page())   # data-free, like the hosted page: its plan rides in the link
         href = ride_link(cfg or {}, data["ride"], ride_name)
@@ -921,5 +951,5 @@ def render(data: dict, out: Path | None = None, cfg: dict | None = None) -> Path
                 .replace("/*__APP__*/", (SITE_DIR / "app.js").read_text())
                 .replace("__DATA__", payload))
     out.write_text(csp(html))
-    app_files(out.parent, [out.name, ride_name])
+    app_files(out.parent, [out.name, ride_name, route_name])
     return out

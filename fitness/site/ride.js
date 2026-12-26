@@ -46,20 +46,7 @@
 
   // ── config: a link from the dashboard (#z= deflate-raw, or #c= plain; base64url JSON) > inlined by the build >
   //    the last one saved on this phone. A fragment never reaches the server, and it's treated as untrusted text.
-  const bytes = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
-  const inflate = async s => new Response(new Blob([bytes(s)]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
-  let cfg = null;
-  const frag = new URLSearchParams(location.hash.slice(1));
-  if (frag.has("z") || frag.has("c")) {
-    try {
-      cfg = JSON.parse(frag.has("z") ? await inflate(frag.get("z")) : new TextDecoder().decode(bytes(frag.get("c"))));
-      if (!cfg || typeof cfg !== "object" || !Array.isArray(cfg.days)) throw new Error("not a ride plan");
-      ls.set("fitness-ride-config", JSON.stringify(cfg));
-    } catch { cfg = null; }
-    history.replaceState(null, "", location.pathname + location.search);
-  }
-  if (!cfg) { try { const t = $("ride-data").textContent.trim(); if (t.startsWith("{")) cfg = JSON.parse(t); } catch { cfg = null; } }
-  if (!cfg) cfg = jget("fitness-ride-config", null);
+  let cfg = await UI.config("ride-data");   // common.js
   cfg = cfg || { lthr: 160, max_hr: 185, rest_hr: 55, sex: "male", days: [], wheel_m: 2.29, fuel_every_min: 20 };
   const prefs = jget("fitness-ride-prefs", {});
   // ── your numbers follow your training: LTHR, max and resting HR, FTP and weight come from the sync (the same ones the
@@ -118,23 +105,7 @@
   const face = (px, bold = false) => `${bold ? "700 " : ""}${px}px ${css("--font").replace(/^#888$/, "sans-serif")}`;   // canvas text in the page's Helvetica
 
   // ── storage on this phone: routes, rides and the ride being recorded (IndexedDB) ──────────────────────────
-  const DB = (() => {
-    let opening = null;
-    const open = () => opening || (opening = new Promise((res, rej) => {
-      const r = indexedDB.open("fitness-ride", 1);
-      r.onupgradeneeded = () => { const d = r.result; d.createObjectStore("routes", { keyPath: "id" }); d.createObjectStore("rides", { keyPath: "id" }); d.createObjectStore("tracks", { keyPath: "id" }); d.createObjectStore("chunks"); };
-      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
-    }));
-    const run = async (store, mode, fn) => {
-      const d = await open();
-      return new Promise((res, rej) => { const t = d.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && "result" in q ? q.result : undefined); t.onerror = t.onabort = () => rej(t.error); });
-    };
-    return {
-      put: (s, v, k) => run(s, "readwrite", o => (k === undefined ? o.put(v) : o.put(v, k))), get: (s, k) => run(s, "readonly", o => o.get(k)),
-      all: s => run(s, "readonly", o => o.getAll()), del: (s, k) => run(s, "readwrite", o => o.delete(k)),
-      range: (s, from, to) => run(s, "readonly", o => o.getAll(IDBKeyRange.bound(from, to))), delRange: (s, from, to) => run(s, "readwrite", o => o.delete(IDBKeyRange.bound(from, to))),
-    };
-  })();
+  const DB = UI.db;   // common.js: the route planner keeps its routes here too
   const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
   // ── the day's session ───────────────────────────────────────────────────────────────────────────────────

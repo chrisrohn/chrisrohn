@@ -14,7 +14,7 @@
  *  - The dashboard's data lives in the page's own storage on this device, not in this cache. */
 const CACHE = "fitness-__VERSION__";
 const TILES = "fitness-tiles", INBOX = "fitness-inbox", OUTBOX = "fitness-outbox";
-const SHELL = ["./", "./index.html", "./ride.html", "./manifest.webmanifest", "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png",
+const SHELL = ["./", "./index.html", "./ride.html", "./route.html", "./manifest.webmanifest", "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png",
   "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png", "./fonts/nimbus-sans-l-400.woff2", "./fonts/nimbus-sans-l-700.woff2"];
 const LATER = ["./vendor/maplibre-gl.mjs", "./vendor/maplibre-gl-worker.mjs", "./vendor/maplibre-gl.css"];   // the map: cached at install, not required for it
 const MAP_HOST = "tiles.openfreemap.org";

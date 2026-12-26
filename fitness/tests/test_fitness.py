@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -293,13 +294,31 @@ def test_ride_page_and_link(tmp_path, cfg):
     assert link.startswith("https://chrisrohn.github.io/ride.html#z=")
     blob = link.split("#z=")[1]
     assert ride["race"]["course"]["points"]                                         # the race's course rides with the dashboard's data…
-    lean = {**ride, "race": {k: v for k, v in ride["race"].items() if k != "course"}}
+    lean = {**{k: v for k, v in ride.items() if k != "past"}, "race": {k: v for k, v in ride["race"].items() if k != "course"}}   # nor the planner's ride history
     assert json.loads(zlib.decompress(base64.urlsafe_b64decode(blob + "=" * (-len(blob) % 4)), -15)) == lean   # …not in the QR code
     assert len(link) < 2400   # small enough for a QR code a phone camera reads off a laptop screen
     assert build.ride_link({**cfg, "app": {**cfg["app"], "url": ""}}, ride, "ride.html") == f"ride.html#z={blob}"   # the local copy, same fragment
     page = build.ride_page(None)
     assert "__CSP__" not in page and "script-src 'self' 'sha256-" in page and "__RIDE_DATA__" not in page and "/*__RIDE_CORE__*/" not in page
     assert "connect-src 'self' https://api.github.com https://api.open-meteo.com https://tiles.openfreemap.org https://brouter.de https://overpass-api.de;" in page
+
+
+def test_route_planner_page_and_past_rides(tmp_path, cfg):
+    today = date(2026, 10, 8)
+    with Store(tmp_path / "d.db") as store:
+        demo.populate(store, today, days=120)
+        data = build.assemble(cfg, store.days(), store.activities(), today)
+    past = data["ride"]["past"]
+    assert 5 <= len(past) <= 40 and all(len(r) == 5 and r[0] >= 8 and r[2] >= 20 and 0 <= r[3] < 1.3 and r[4] in (0, 1) for r in past)   # numbers only: no dates, no places
+    ride = {"group": "ride", "kind": "Ride", "start": "2026-10-01T08:00:00", "distance_m": 40000, "elev_m": 310, "moving_s": 5400, "avg_hr": 136}
+    rows = build.past_rides([{**ride, "start": "2025-09-01T08:00:00"}, {**ride, "indoor": True}, {**ride, "kind": "Mountain Bike Ride"}, {**ride, "distance_m": 5000}, {**ride, "group": "run"},
+                             {**ride, "kind": "gravel_cycling", "avg_hr": None}, ride], {"lthr": 160}, today)
+    assert rows == [[40.0, 310, 90, 0.85, 0], [40.0, 310, 90, 0, 1]]   # newest first; last year's, indoor, singletrack, short and other sports left out
+    build.render(data, tmp_path / "index.html", cfg)
+    page = (tmp_path / "route.html").read_text()
+    assert page == build.route_page() and "__CSP__" not in page and "script-src 'self' 'sha256-" in page and "/*__ROUTE" not in page and "/*__RIDE_CORE__*/" not in page
+    allowed = [re.search(r"connect-src [^;]*;", html)[0] for html in (page, build.ride_page(None))]
+    assert allowed[0] == allowed[1] and '"lthr"' not in page   # the same few services as ride mode, and none of your data
 
 
 def test_installable_app_and_phone_link(tmp_path, cfg):

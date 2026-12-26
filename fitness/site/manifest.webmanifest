@@ -34,6 +34,7 @@
   ],
   "shortcuts": [
     { "name": "Ride mode", "short_name": "Ride", "description": "Live heart rate, today's session as timed steps", "url": "./ride.html?source=shortcut", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Find a ride", "short_name": "Find", "description": "A quiet, hilly or gravel route for the time, distance or workout you have", "url": "./route.html?source=shortcut", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
     { "name": "Ride a route", "short_name": "Route", "description": "The map, turn by turn, and the climbs ahead", "url": "./ride.html?source=shortcut&page=map", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
     { "name": "Today", "description": "Today's call", "url": "./?source=shortcut#today", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
     { "name": "This week", "short_name": "Week", "description": "The next 7 days and race day", "url": "./?source=shortcut#plan", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }

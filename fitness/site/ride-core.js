@@ -174,7 +174,8 @@ self.RideCore = (() => {
     const route = { id: raw.id || "", name: raw.name || "Route", pts, cum, total, xs, ys, frame: { lat: mid.lat, lon: mid.lon, kx, ky },
       bounds: [[minLon, minLat], [maxLon, maxLat]], hasEle, prof: null, gain: 0, loss: 0, climbs: [], turns: [], pois: [], loop: hav(pts[0], pts[n - 1]) < 250 };
     if (hasEle) profile(route);
-    const marks = (raw.marks || []).map(m => ({ ...m, along: project(route, m) })).filter(m => m.along.off < (m.cue ? 60 : 400));
+    // a mark that says where along it is (the planner's: a lapped hill passes the same place more than once) is taken at its word
+    const marks = (raw.marks || []).map(m => ({ ...m, along: Number.isFinite(m.at) ? { along: clamp(m.at, 0, total), off: 0 } : project(route, m) })).filter(m => m.along.off < (m.cue ? 60 : 400));
     const cues = marks.filter(m => m.cue).map(m => ({ along: m.along.along, kind: m.kind, name: cleanCue(m.name), angle: null, src: "file" }));
     route.turns = (cues.length >= 2 ? cues : deriveTurns(route)).sort((a, b) => a.along - b.along);
     route.pois = marks.filter(m => !m.cue).map(m => ({ along: m.along.along, off: m.along.off, lat: m.lat, lon: m.lon, name: m.name, desc: m.desc || "", kind: m.kind })).sort((a, b) => a.along - b.along);
@@ -273,14 +274,16 @@ self.RideCore = (() => {
 
   /** Where a point sits on the route: its distance along, how far off it is, and the course there.
    *  `near` (a distance along) keeps the search on the stretch you're riding, so an out-and-back or a figure eight
-   *  doesn't jump to the other side; with nothing close there it falls back to the whole route. */
-  function project(route, p, near = null, ahead = 2500, behind = 300, strict = false) {
+   *  doesn't jump to the other side; with nothing close there it falls back to the whole route. `heading` keeps to the
+   *  stretches that run your way. */
+  function project(route, p, near = null, ahead = 2500, behind = 300, strict = false, heading = null) {
     const { xs, ys, cum, frame } = route, n = xs.length;
     const px = (p.lon - frame.lon) * frame.kx, py = (p.lat - frame.lat) * frame.ky;
     const scan = (lo, hi) => {
       let best = { off: Infinity, along: 0, i: 0 };
       for (let i = lo; i < hi; i++) {
         const dx = xs[i + 1] - xs[i], dy = ys[i + 1] - ys[i], L = dx * dx + dy * dy;
+        if (heading != null && Math.abs(turnAngle(heading, deg(Math.atan2(dx, dy)))) > 90) continue;
         const t = L > 0 ? clamp(((px - xs[i]) * dx + (py - ys[i]) * dy) / L, 0, 1) : 0;
         const ex = xs[i] + t * dx - px, ey = ys[i] + t * dy - py, off = Math.hypot(ex, ey);
         if (off < best.off) best = { off, along: cum[i] + t * (cum[i + 1] - cum[i]), i };
@@ -301,7 +304,12 @@ self.RideCore = (() => {
   function navigator(route, opts = {}) {
     const st = { along: opts.startAlong || 0, off: 0, offCourse: false, offSince: 0, wrongWay: false, wrongSince: 0, onSince: 0, fixes: 0, brg: 0, said: new Set(), lastOnAlong: opts.startAlong || 0 };
     function update(fix, heading, speed, now = Date.now()) {
-      const pr = project(route, fix, st.fixes ? st.along : null);
+      let pr = project(route, fix, st.fixes ? st.along : null);
+      // riding against the road's course here: on hill laps or an out-and-back you're on its other pass, just ahead
+      if (st.fixes && heading != null && (speed ?? 0) > 2 && Math.abs(turnAngle(heading, pr.brg)) > 120) {
+        const other = project(route, fix, st.along, 2500, 50, true, heading);
+        if (other.off <= pr.off + 12) pr = other;
+      }
       st.fixes++;
       st.off = pr.off; st.brg = pr.brg;
       const limit = Math.max(40, Math.min(80, (fix.acc || 10) * 1.5));
@@ -1424,7 +1432,7 @@ self.RideCore = (() => {
   /** A route trimmed to what an IndexedDB row needs (the analysis is rebuilt on load). */
   const storable = (raw, extra = {}) => ({ name: raw.name, points: raw.points.map(p => [Math.round(p.lat * 1e6) / 1e6, Math.round(p.lon * 1e6) / 1e6, p.ele == null ? null : Math.round(p.ele * 10) / 10]), marks: raw.marks || [], ...extra });
   const unstore = row => ({ id: row.id, name: row.name, points: row.points.map(p => ({ lat: p[0], lon: p[1], ele: p[2] })), marks: row.marks || [] });
-  const reversed = raw => ({ ...raw, name: `${raw.name} (reversed)`, points: [...raw.points].reverse(), marks: (raw.marks || []).filter(m => !m.cue) });
+  const reversed = raw => ({ ...raw, name: `${raw.name} (reversed)`, points: [...raw.points].reverse(), marks: (raw.marks || []).filter(m => !m.cue && !Number.isFinite(m.at)) });
 
   return { hav, bearing, turnAngle, parseRoute, analyze, eleAt, gradeAt, pointAt, project, navigator, fromBRouter, brouterUrl, pickDetour, sunTimes, kindFromAngle, TURN_WORDS, TURN_ARROWS,
     commuteCheck, roadAhead, climbsWorth, windCost, RIDER_WIND, nightStyle, nightColor, ZONES, QUICK, quick, isWork, isEasy, setOf, addRep, cutSet, extend, fitTime, ftpPct, toFIT, toGPX, toTCX, routeGPX, stats, fitCrc, corridorTiles, tileXY, storable, unstore, reversed,

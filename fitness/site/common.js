@@ -4,6 +4,8 @@
 //          applied at once, before anything paints, so a dark page never flashes white
 //   venue  the Trainer / Outside switch: one choice for both pages, kept on this phone and sent to the sync (fitness/venue.py)
 //   ask    the themed confirm sheet (#ask in each page), resolved true for its yes button
+//   config what ride mode and the route planner know about you: from a link, the build, or this phone's copy
+//   db     the routes, rides and tracks kept on this phone (ride mode and the route planner)
 self.FitnessUI = (() => {
   const deviceDark = matchMedia("(prefers-color-scheme: dark)");
   /** The stored choice: "light", "dark" or "auto" (dark when nothing's chosen yet). */
@@ -68,5 +70,42 @@ self.FitnessUI = (() => {
     },
     code: v => "venue:" + btoa(JSON.stringify(v)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
   };
-  return { deviceDark, pref, theme, apply, ask, venue };
+  // A link from the dashboard (#z= deflate-raw, or #c= plain; base64url JSON) > inlined by the build > the last one saved on
+  // this phone. A fragment never reaches the server, and it's treated as untrusted text.
+  /** @param {string} inlined the id of the page's JSON script */
+  async function config(inlined) {
+    const bytes = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    const inflate = s => new Response(new Blob([bytes(s)]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+    const frag = new URLSearchParams(location.hash.slice(1)), z = frag.get("z"), c = frag.get("c");
+    let cfg = null;
+    if (z != null || c != null) {
+      try {
+        cfg = JSON.parse(z != null ? await inflate(z) : new TextDecoder().decode(bytes(c || "")));
+        if (!cfg || typeof cfg !== "object" || !Array.isArray(cfg.days)) throw new Error("not a ride plan");
+        try { localStorage.setItem("fitness-ride-config", JSON.stringify(cfg)); } catch { /* private mode */ }
+      } catch { cfg = null; }
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+    if (!cfg) { try { const t = (document.getElementById(inlined)?.textContent || "").trim(); if (t.startsWith("{")) cfg = JSON.parse(t); } catch { cfg = null; } }
+    if (!cfg) { try { cfg = JSON.parse(localStorage.getItem("fitness-ride-config") || "null"); } catch { cfg = null; } }
+    return cfg;
+  }
+  const db = (() => {
+    let opening = null;
+    const open = () => opening || (opening = new Promise((res, rej) => {
+      const r = indexedDB.open("fitness-ride", 1);
+      r.onupgradeneeded = () => { const d = r.result; d.createObjectStore("routes", { keyPath: "id" }); d.createObjectStore("rides", { keyPath: "id" }); d.createObjectStore("tracks", { keyPath: "id" }); d.createObjectStore("chunks"); };
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    }));
+    const run = async (store, mode, fn) => {
+      const d = await open();
+      return new Promise((res, rej) => { const t = d.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && "result" in q ? q.result : undefined); t.onerror = t.onabort = () => rej(t.error); });
+    };
+    return {
+      put: (s, v, k) => run(s, "readwrite", o => (k === undefined ? o.put(v) : o.put(v, k))), get: (s, k) => run(s, "readonly", o => o.get(k)),
+      all: s => run(s, "readonly", o => o.getAll()), del: (s, k) => run(s, "readwrite", o => o.delete(k)),
+      range: (s, from, to) => run(s, "readonly", o => o.getAll(IDBKeyRange.bound(from, to))), delRange: (s, from, to) => run(s, "readwrite", o => o.delete(IDBKeyRange.bound(from, to))),
+    };
+  })();
+  return { deviceDark, pref, theme, apply, ask, venue, config, db };
 })();
