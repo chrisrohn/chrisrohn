@@ -570,6 +570,44 @@ Tailscale (`tailscale serve --bg 8765` alongside `python -m fitness serve`).
 A big GPS screen for hours drains the battery: the Data screen says how long it lasts and battery saver steps in, but
 for Barry-Roubaix dim the screen or bring a small battery pack.
 
+## Find a ride: the route planner
+
+**Find a ride** (the Ride tab, *Find a route for this* on Today and on each day of the week, or the app's shortcut) makes a
+loop from home on roads worth riding. Two choices and a button:
+
+- **How much:** the day's **workout**, a **time**, or a **distance**.
+- **What kind:** **Quiet**, **Most climb** or **Most dirt**. A workout with efforts asks where they go instead: *Best fit*,
+  *Hills* or *Clear road*.
+
+Three rides come back, the best one open: its line on the map by kind of road, the elevation, time, dirt, main-road
+distance and every main-road crossing. **Ride it** opens it in ride mode (map saved for offline, turn by turn); **Save**
+keeps it with your routes; **GPX** takes it anywhere. *Show me others* looks round the compass again.
+
+- **The roads.** The planner gives BRouter a road profile of its own (`route-core.js` `profile`): back roads, collectors with
+  little traffic and signed bike routes first. BRouter's own traffic estimate, speed limits, lanes and shoulders all count.
+  A main road (trunk, primary, or a wide or busy secondary) costs four times a back road or more, so it only ever joins two
+  quiet ones, and a long stretch on one sinks a ride in the ranking. Motorways and private roads are out.
+- **Crossing main roads at a light.** Each ride's main-road crossings are looked up in OpenStreetMap. If one has no light,
+  the road is closed to the router for 2.5 km either way except at its lights, and the ride is asked for again. A crossing
+  that still has none is marked on the map, listed, and called out by ride mode as you come up to it.
+- **Most climb.** It samples the ground round the start for the high places (Open-Meteo), tries a tour of them and a trip
+  straight to the best, and fills the distance with **laps of the best hill** when that climbs more. Laps only go on roads
+  that run both ways, away from main roads, never across one. *Options* turns laps off.
+- **Most dirt** puts gravel and dirt roads ahead of pavement. *Options → Stay on pavement* does the reverse.
+- **Your time.** `build.past_rides` sends the last year's outdoor road and gravel rides (up to 40) as bare numbers: distance,
+  climbing, moving time, heart rate as a share of threshold, dirt or not. No dates or places. From those the planner learns
+  the power that explains your real speeds, so your bike, tires and position are already in it. Mountain biking is left out,
+  the lights and stops on the way are added, and with fewer than five rides it uses your FTP and weight.
+- **Workouts.** The efforts are laid on the road: where each starts, whether anything interrupts it, how far you can see.
+  Short, very hard efforts go up a hill (repeated if need be); longer ones go where there are few stops, junctions, bends
+  and crests. An effort may wait for a better stretch, up to 25 minutes across the ride. Ride mode calls out each one's
+  start and end.
+- **Your own knowledge.** Tap the map to **start here**, **ride through** a place or **avoid** one. Avoided places stay
+  avoided until you remove them. On a windy day the ride heads out into it.
+
+What it can't know: traffic is an estimate, and stop signs, lights and road surfaces are only as good as OpenStreetMap is
+there. Finding a ride needs a signal; riding it doesn't. The services see the points a route goes through, nothing else.
+
 ## Cloud sync (no computer)
 
 Everything runs on GitHub and your phone. A **private** repository of yours syncs Garmin (and Strava, if you use it) every hour
@@ -1067,14 +1105,14 @@ legs actually felt on the bike.
 | `review.py` | the coach's review: the whole of the training judged against the race, worst first |
 | `power.py` | the power-duration curve, critical power and eFTP |
 | `plan.py` | season planner (phases, trainer season, taper optimizer) and session libraries |
-| `build.py` | assembles the numbers and inlines them into `dist/index.html` and `dist/ride.html` |
-| `build-app.mjs` | writes the public, data-free app for its own site (`node fitness/build-app.mjs <dir>`: the dashboard shell, ride mode, MapLibre, manifest, icons, the offline service worker) and, during the chrisrohn.com build, the forwarding page at `/fitness/` |
+| `build.py` | assembles the numbers and inlines them into `dist/index.html`, beside `dist/ride.html` and `dist/route.html` |
+| `build-app.mjs` | writes the public, data-free app for its own site (`node fitness/build-app.mjs <dir>`: the dashboard shell, ride mode, the route planner, MapLibre, manifest, icons, the offline service worker) and, during the chrisrohn.com build, the forwarding page at `/fitness/` |
 | `render-icons.mjs` | renders the PNG icons from `site/icons/*.svg` (the heartbeat as the bike's top tube) |
 | `raceday.py`, `racewx.py` | race day: the morning timeline from your wave's gun, pacing, bottles, the course's hills and clock, and the course forecast turned into kit, tire pressures, bike prep and riding for every weather case |
 | `course.py`, `courses/` | a race's course from the organizer's GPX: length, climbing (recorder-style and ride mode's), hills, thirds and finale, the profile, the wind along it, and the thinned line for ride mode |
 | `workouts.py` | structured steps (HR targets from threshold HR) for ride mode |
-| `site/` | the dashboard (`shell.js`: data, install, offline; `app.js`: the page), ride mode (`ride-core.js`: routes, navigation, climbs, the sun, workout tailoring, FIT / GPX / TCX, smart-trainer protocols, offline routing from vector tiles, the battery forecast, the ride packed for the sync; `ride.js`: the screens, sensors and trainer, map, recording and sending), styles, SVG charts, `csp.txt`, `manifest.webmanifest`, `sw.js` (offline, map tiles, the share target) and `icons/` |
+| `site/` | the dashboard (`shell.js`: data, install, offline; `app.js`: the page), the route planner (`route-core.js`: the road profile, loops, laps, crossings, your speed, efforts on the road; `route.js`: the page), what the pages share (`common.js`), ride mode (`ride-core.js`: routes, navigation, climbs, the sun, workout tailoring, FIT / GPX / TCX, smart-trainer protocols, offline routing from vector tiles, the battery forecast, the ride packed for the sync; `ride.js`: the screens, sensors and trainer, map, recording and sending), styles, SVG charts, `csp.txt`, `manifest.webmanifest`, `sw.js` (offline, map tiles, the share target) and `icons/` |
 | `demo.py` | the synthetic athlete |
 | `fonts/` | Nimbus Sans L (URW, GPL v2): the source OTFs, the license, and `subset.sh`, which writes the app's `site/fonts/*.woff2` |
 
-Tests: `python -m pytest fitness/tests` (models, planner, parsers, build, race courses checked against ride mode's own analysis) and `npx playwright test fitness/tests` (the hosted app and ride page: manifest, offline, data import, the GitHub sync against a stand-in API, CSP, accessibility, link hand-off, the move from chrisrohn.com; and the cycling computer: route parsing, climbs, turn by turn, off course and detours against a stand-in BRouter, the map under its CSP, recording and FIT / GPX / TCX, tailoring, the share target, the race course on the card and kept as a route; and at a glance: the workout dock and the next turn on every screen, Workout fitting a phone mid-ride, and the numbers following the sync; and the flow around a ride: the Trainer / Outside switch, the review, laps, radar, starting and ending by itself, and sending with and without signal). CI runs both. This is a personal analysis tool, not medical advice.
+Tests: `python -m pytest fitness/tests` (models, planner, parsers, build, race courses checked against ride mode's own analysis) and `npx playwright test fitness/tests` (the hosted app and ride page: manifest, offline, data import, the GitHub sync against a stand-in API, CSP, accessibility, link hand-off, the move from chrisrohn.com; and the cycling computer: route parsing, climbs, turn by turn, off course and detours against a stand-in BRouter, the map under its CSP, recording and FIT / GPX / TCX, tailoring, the share target, the route planner on a made-up county (`tests/roads.mjs`, whose router runs the planner's own road profile), the race course on the card and kept as a route; and at a glance: the workout dock and the next turn on every screen, Workout fitting a phone mid-ride, and the numbers following the sync; and the flow around a ride: the Trainer / Outside switch, the review, laps, radar, starting and ending by itself, and sending with and without signal). CI runs both. This is a personal analysis tool, not medical advice.

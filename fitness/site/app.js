@@ -516,6 +516,11 @@ window.startDashboard = D => {
     return `<p class="plan-b"><span class="label">Plan B</span> ${esc(day.alt)}</p>`;
   }
 
+  /** The route planner (route.html), beside ride mode wherever that is; for a day, it opens on that day's workout. */
+  const finder = (day = "") => { const [page, hash = ""] = String(D.ride_href || "ride.html").split("#"); return `${page.replace(/ride\.html$/, "route.html")}${day ? `?day=${encodeURIComponent(day)}` : ""}${hash ? `#${hash}` : ""}`; };
+  /** "Find a route for this" on a day with a ride of its own (not a commute, whose road is set, or a race). */
+  const finderLink = day => (day && ((D.ride && D.ride.days) || []).some(r => r.date === day.date && !r.leg && !r.race && r.steps && r.steps.length) ? `<a class="chip" href="${esc(finder(day.date))}">Find a route for this</a>` : "");
+
   // readiness weighted by what predicts your good commutes (metrics.personal_weights)
   function personalNote() {
     const P = now.personal;
@@ -665,7 +670,7 @@ window.startDashboard = D => {
     return `${venueBlock()}<div class="week-ahead"><span class="label">The next 7 days · ${hours.toFixed(1)} h${commutes ? ` · ${commutes} commute${commutes === 1 ? "" : "s"}` : ""}${lifts ? ` · ${lifts} strength` : ""}</span>
       <ol>${week.map((d, i) => `<li class="${esc(d.level)}${i === 0 ? " today" : ""}"><details data-day="${esc(d.date)}"><summary><span class="dow">${i === 0 ? "Today" : DOW[asDate(d.date).getDay()]}</span><i aria-hidden="true"></i><span class="sr">${esc(LEVEL[d.level] || d.level)}: </span>
         <span class="what"><b>${esc(d.title)}</b>${d.minutes ? ` · ${dur(d.minutes * 60)}` : ""}${d.strength ? " · + strength" : ""}${d.other && d.switched ? ` · ${d.indoor ? "trainer" : "outside"}` : ""}</span>${wxChip(d.wx)}</summary>
-        <p class="sub">${esc(d.session)}</p>${d.strength ? `<p class="sub"><b>+ ${esc(d.strength.title)} · ${d.strength.minutes} min:</b> ${esc(d.strength.detail)}</p>` : ""}${d.alt ? `<p class="sub"><b>Plan B:</b> ${esc(d.alt)}</p>` : ""}${d.other || (d.indoor && d.steps && d.steps.length) ? `<p>${flipBtn(d)}${d.indoor && d.steps && d.steps.length ? ` <button type="button" class="chip" data-zwo="${esc(d.date)}">Zwift / MyWoosh file (.zwo)</button>` : ""}</p>` : ""}</details></li>`).join("")}</ol>
+        <p class="sub">${esc(d.session)}</p>${d.strength ? `<p class="sub"><b>+ ${esc(d.strength.title)} · ${d.strength.minutes} min:</b> ${esc(d.strength.detail)}</p>` : ""}${d.alt ? `<p class="sub"><b>Plan B:</b> ${esc(d.alt)}</p>` : ""}${d.other || (d.indoor && d.steps && d.steps.length) ? `<p>${flipBtn(d)}${d.indoor && d.steps && d.steps.length ? ` <button type="button" class="chip" data-zwo="${esc(d.date)}">Zwift / MyWoosh file (.zwo)</button>` : ""}</p>` : ""}${i && finderLink(d) ? `<p>${finderLink(d)}</p>` : ""}</details></li>`).join("")}</ol>
       <p class="sub">Rebuilt at every sync from what you actually rode, slept and recovered: a missed day moves, a good week grows.</p></div>`;
   }
 
@@ -934,6 +939,7 @@ window.startDashboard = D => {
         ${rpeBlock()}
         ${strengthLine(pToday, rec)}
         ${planB(pToday, rec, rd)}
+        ${rec.level !== "rest" && !(pToday && pToday.done) && finderLink(pToday) ? `<p>${finderLink(pToday)}</p>` : ""}
         ${pToday && pToday.other && rec.level !== "rest" ? `<p class="flip">${flipBtn(pToday)}</p>` : ""}
         ${overnightBlock()}
         ${weatherBlock()}
@@ -1037,7 +1043,8 @@ window.startDashboard = D => {
       plan: `<section id="week" class="card"><div class="head"><h2>This week</h2></div>${adjustedBlock()}${weekBlock()}</section>${reviewHTML()}${raceHTML()}${seasonHTML()}`,
       fuel: `<section id="fuel" class="card"><div class="head"><h2>Fuel</h2></div>${fuelBlock(true) || `<p class="empty">The fuel plan needs the season plan (a race in config.toml).</p>`}</section>`,
       body: bodyTop + load + sleepSec + recovery + insights + device + phone,
-      ride: `<section id="ride-mode" class="card ride-cta"><div class="head"><h2>Ride</h2></div><p><a class="chip big-chip primary" href="${esc(D.ride_href || "ride.html")}">Open ride mode</a> <span class="sub">Live heart rate, today's session as timed steps, the weather on your line.</span></p></section>`
+      ride: `<section id="ride-mode" class="card ride-cta"><div class="head"><h2>Ride</h2></div><p><a class="chip big-chip primary" href="${esc(D.ride_href || "ride.html")}">Open ride mode</a> <span class="sub">Live heart rate, today's session as timed steps, the weather on your line.</span></p>
+        <p class="mt-3"><a class="chip big-chip" href="${esc(finder())}">Find a ride</a> <span class="sub">Back roads and bike routes for a time, a distance or a workout: quiet, the most climbing or the most dirt.</span></p></section>`
         + training + bikeHTML(),
     };
     if (scope === "today" && document.getElementById("panel-today")) {

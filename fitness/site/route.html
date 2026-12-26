@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="__CSP__">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light dark">
+  <title>Find a ride · Training</title>
+  <meta name="theme-color" content="#000000">
+  <meta name="application-name" content="Training">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Training">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <script>/*__COMMON__*/</script>
+  <style>/*__STYLE__*/</style>
+  <style>/*__ROUTE_STYLE__*/</style>
+</head>
+<body class="finder">
+  <header class="top">
+    <div class="bar">
+      <h1>Find a ride</h1>
+      <div class="tools"><a class="chip" href="./">Training</a><a class="chip" href="ride.html">Ride mode</a></div>
+    </div>
+  </header>
+  <main>
+    <section class="fmap" aria-label="The route on the map">
+      <div id="map"></div>
+      <canvas id="crumb" hidden></canvas>
+      <p id="mapnote" class="mapnote" role="status" hidden></p>
+      <div id="pin" class="pinmenu" role="group" aria-label="This place" hidden>
+        <button type="button" class="chip primary" data-pin="start">Start here</button>
+        <button type="button" class="chip" data-pin="through">Ride through</button>
+        <button type="button" class="chip" data-pin="avoid">Avoid</button>
+        <button type="button" class="chip" data-pin="no" aria-label="Close">×</button>
+      </div>
+      <ul id="key" class="key" aria-label="Map key" hidden>
+        <li><i class="k-road"></i>Quiet road</li><li><i class="k-path"></i>Bike path</li><li><i class="k-dirt"></i>Dirt</li><li><i class="k-major"></i>Main road</li><li id="key-effort" hidden><i class="k-effort"></i>Effort</li>
+      </ul>
+    </section>
+    <section class="fpanel" aria-label="What you want">
+      <form id="ask-form">
+        <div class="seg wide" role="group" aria-label="Plan by">
+          <button type="button" class="chip" data-goal="workout" aria-pressed="false">Workout</button><button type="button" class="chip" data-goal="time" aria-pressed="false">Time</button><button type="button" class="chip" data-goal="distance" aria-pressed="false">Distance</button>
+        </div>
+        <div id="by-workout" hidden>
+          <label for="day" class="sr">Workout</label>
+          <select id="day"></select>
+          <p id="day-what" class="sub"></p>
+        </div>
+        <div id="by-amount" class="stepper">
+          <button type="button" class="chip" id="less" aria-label="Less">−</button>
+          <output id="amount" aria-live="polite"></output>
+          <button type="button" class="chip" id="more" aria-label="More">+</button>
+        </div>
+        <div class="seg wide" role="group" aria-label="Kind of ride" id="kinds">
+          <button type="button" class="chip" data-kind="quiet" aria-pressed="false">Quiet</button><button type="button" class="chip" data-kind="climb" aria-pressed="false">Most climb</button><button type="button" class="chip" data-kind="gravel" aria-pressed="false">Most dirt</button>
+        </div>
+        <div class="seg wide" role="group" aria-label="Where the efforts go" id="lands" hidden>
+          <button type="button" class="chip" data-land="auto" aria-pressed="false">Best fit</button><button type="button" class="chip" data-land="hill" aria-pressed="false">Hills</button><button type="button" class="chip" data-land="road" aria-pressed="false">Clear road</button>
+        </div>
+        <div class="from"><span class="label">From</span>
+          <button type="button" class="chip" id="from-home" aria-pressed="false">Home</button><button type="button" class="chip" id="from-here" aria-pressed="false">Here</button>
+          <button type="button" class="chip" id="set-home" hidden>Save as home</button>
+          <span class="sub" id="from-what">or tap the map</span>
+        </div>
+        <details id="more-opts">
+          <summary>Options</summary>
+          <label class="row"><input type="checkbox" id="o-paved"> Stay on pavement</label>
+          <label class="row"><input type="checkbox" id="o-laps"> Repeat a hill or a clear stretch when it helps</label>
+          <ul id="pins" class="pins" aria-label="Places on the map"></ul>
+        </details>
+        <button type="submit" class="chip primary big-chip" id="find">Find my ride</button>
+      </form>
+      <p id="msg" class="fmsg" role="status"></p>
+      <ol id="rides" class="rides"></ol>
+      <p id="speed" class="sub"></p>
+    </section>
+  </main>
+  <script>/*__RIDE_CORE__*/</script>
+  <script>/*__ROUTE_CORE__*/</script>
+  <script>/*__ROUTE_APP__*/</script>
+</body>
+</html>

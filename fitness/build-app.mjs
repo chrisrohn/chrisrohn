@@ -5,6 +5,7 @@
 //   buildStandalone(out)  the whole app at <out>/ — what the app's own site serves:
 //     index.html          the dashboard shell — holds no one's data; a phone link or a data file brings it, kept on the device
 //     ride.html           ride mode, the cycling computer (ride-core.js + ride.js inlined)
+//     route.html          the route planner (ride-core.js + route-core.js + route.js inlined)
 //     move.html           the other end of a move from an old address (move-in.js)
 //     vendor/             MapLibre GL, for the map (loaded only on the Map screen)
 //     manifest.webmanifest, sw.js, icons/, fonts/, .nojekyll, robots.txt   installable, offline, not indexed
@@ -16,7 +17,8 @@
 //   buildApp(out)         <out>/fitness/ on chrisrohn.com: the same, for the address before that
 //
 // Every page carries a Content-Security-Policy (fitness/site/csp.txt): only its own inline scripts (by hash) and its
-// own files run, and it talks only to GitHub's API, Open-Meteo, OpenFreeMap's tiles and the BRouter router.
+// own files run, and it talks only to GitHub's API, Open-Meteo, OpenFreeMap's tiles and the BRouter router
+// (and OpenStreetMap's Overpass API).
 //
 //   node fitness/build-app.mjs <dir>                  the app, without a CNAME (tests, a local copy)
 //   node fitness/build-app.mjs --role <owner/repo>    what that repository's Pages site serves: app | standby | forward | parked
@@ -54,14 +56,16 @@ function lockDown(page, policy = POLICY) {
   return page.replace("__CSP__", policy.replace("%SCRIPTS%", hashes.join(" ")));
 }
 
-/** The two pages, filled in and locked down. */
+/** The three pages, filled in and locked down. */
 export function pages() {
   // function replacements: the sources contain `$` sequences String.replace would expand
   const ride = lockDown(part("ride.html").replace("/*__COMMON__*/", () => part("common.js")).replace("/*__STYLE__*/", () => part("style.css")).replace("/*__RIDE_STYLE__*/", () => part("ride.css"))
     .replace("/*__RIDE_CORE__*/", () => part("ride-core.js")).replace("/*__RIDE_APP__*/", () => part("ride.js")).replace("__RIDE_DATA__", ""));
   const index = lockDown(part("index.html").replace("/*__COMMON__*/", () => part("common.js")).replace("/*__STYLE__*/", () => part("style.css")).replace("/*__SHELL__*/", () => part("shell.js"))
     .replace("/*__APP__*/", () => part("app.js")).replace("__DATA__", ""));
-  return { ride, index };
+  const route = lockDown(part("route.html").replace("/*__COMMON__*/", () => part("common.js")).replace("/*__STYLE__*/", () => part("style.css")).replace("/*__ROUTE_STYLE__*/", () => part("route.css"))
+    .replace("/*__RIDE_CORE__*/", () => part("ride-core.js")).replace("/*__ROUTE_CORE__*/", () => part("route-core.js")).replace("/*__ROUTE_APP__*/", () => part("route.js")));
+  return { ride, route, index };
 }
 
 /** MapLibre's ES module, its worker and stylesheet, from node_modules (npm ci); without them the map falls back to the
@@ -112,14 +116,15 @@ export function movePage() {
  *  @param {string} out @param {{ cname?: boolean }} [opt] */
 export function buildStandalone(out, { cname = false } = {}) {
   mkdirSync(out, { recursive: true });
-  const { ride, index } = pages();
+  const { ride, route, index } = pages();
   const manifest = part("manifest.webmanifest");
   JSON.parse(manifest);   // fail the build, not the install, on a broken manifest
   const hasMap = vendor(out);
   const move = movePage();
-  const version = createHash("sha256").update(index).update(ride).update(move).update(manifest).update(String(hasMap)).digest("hex").slice(0, 10);
+  const version = createHash("sha256").update(index).update(ride).update(route).update(move).update(manifest).update(String(hasMap)).digest("hex").slice(0, 10);
   writeFileSync(join(out, "index.html"), index);
   writeFileSync(join(out, "ride.html"), ride);
+  writeFileSync(join(out, "route.html"), route);
   writeFileSync(join(out, "move.html"), move);
   writeFileSync(join(out, "manifest.webmanifest"), manifest);
   writeFileSync(join(out, "sw.js"), part("sw.js").replaceAll("__VERSION__", version));

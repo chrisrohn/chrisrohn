@@ -1,0 +1,303 @@
+// The route planner (/route.html): its engine on a made-up county (roads.mjs, whose router runs the planner's own road
+// profile), and the page: what you ask for, the three rides it finds, and one of them kept and opened in ride mode.
+// BRouter, Overpass, Open-Meteo and the map all answer from the test.
+import { test, expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { DATA, watch, axe } from "./fixtures.mjs";
+import * as W from "./roads.mjs";
+
+test.use({ baseURL: "http://127.0.0.1:8766" });
+
+const g = /** @type {any} */ (globalThis);
+g.self = g;
+for (const f of ["ride-core.js", "route-core.js"]) (0, eval)(readFileSync(new URL(`../site/${f}`, import.meta.url), "utf8"));
+const E = g.RouteCore, C = g.RideCore;
+
+const step = (min, zone, name) => ({ min, zone, name });
+const VO2 = [step(15, "z2", "Warm-up"), ...[1, 2, 3, 4, 5].flatMap(i => [step(3, "z5", `VO2 ${i}/5`), step(3, "z1", "Easy")]), step(10, "z1", "Cool-down")];
+const THR = [step(15, "z2", "Warm-up"), step(8, "thr", "Threshold 1/3"), step(4, "z1", "Easy"), step(8, "thr", "Threshold 2/3"), step(4, "z1", "Easy"), step(8, "thr", "Threshold 3/3"), step(10, "z1", "Cool-down")];
+const you = E.rider({ ftp: 220, weight_kg: 75 });
+/** Plans on the county. @param {any} ask @param {any} [over] */
+async function plan(ask, over = {}) {
+  const calls = { route: 0, osm: 0 };
+  const io = { route: async (p, n, s, walls) => { calls.route++; return W.route(p, n, E.profile({ style: s, paved: !!ask.paved }), walls); }, heights: async p => p.map(W.ground), crossings: async () => { calls.osm++; return W.osm(); }, ...over };
+  return { rides: await E.plan({ start: W.HOME, you, ...ask }, io), calls };
+}
+const km = n => ({ kind: "distance", metres: n * 1000 });
+
+test.describe("the planner's engine", () => {
+  test("the road profile: quiet roads and bike routes first, main roads only when there's no other way, dirt when asked", () => {
+    const cost = (tags, o = {}) => W.readProfile(E.profile(o)).way(tags).costfactor;
+    const lane = cost({ highway: "unclassified", surface: "asphalt" }), collector = cost({ highway: "tertiary", surface: "asphalt" }), secondary = cost({ highway: "secondary", surface: "asphalt" }), primary = cost({ highway: "primary", surface: "asphalt" });
+    expect(lane).toBeLessThan(collector); expect(collector).toBeLessThan(secondary); expect(secondary).toBeLessThan(primary);
+    expect(primary).toBeGreaterThan(4 * lane);
+    expect(cost({ highway: "unclassified", surface: "asphalt", route_bicycle_rcn: "yes" })).toBeLessThan(lane);
+    expect(cost({ highway: "tertiary", surface: "asphalt", estimated_traffic_class: "5" })).toBeGreaterThan(secondary);
+    expect(cost({ highway: "secondary", maxspeed: "90" })).toBeGreaterThan(cost({ highway: "secondary", maxspeed: "90", shoulder: "yes" }));
+    for (const shut of [{ highway: "motorway" }, { highway: "primary", motorroad: "yes" }, { highway: "residential", access: "private" }, { route: "ferry" }]) expect(cost(shut)).toBeGreaterThanOrEqual(9999);
+    expect(cost({ highway: "residential", oneway: "yes", reversedirection: "yes" })).toBeGreaterThan(90);
+    const dirt = { highway: "unclassified", surface: "gravel" };
+    expect(cost(dirt, { style: "gravel" })).toBeLessThan(cost({ highway: "unclassified", surface: "asphalt" }, { style: "gravel" }));
+    expect(cost(dirt, { paved: true })).toBeGreaterThan(secondary);
+    const hill = W.readProfile(E.profile({ style: "climb" })).way({ highway: "unclassified", surface: "asphalt" });
+    expect(hill.uphillcostfactor).toBeLessThan(hill.costfactor);
+    // nothing may cost less than 1 per metre: BRouter's search depends on it
+    for (const style of ["quiet", "climb", "gravel", "open"]) for (const highway of ["cycleway", "track", "unclassified", "path"]) { const w = W.readProfile(E.profile({ style })).way({ highway, bicycle: "designated", surface: "gravel", route_bicycle_lcn: "yes", bicycle_road: "yes" }); expect(Math.min(w.costfactor, w.uphillcostfactor ?? 1)).toBeGreaterThanOrEqual(1); }
+    // a busy crossing costs a detour unless there's a light
+    const node = W.readProfile(E.profile()).node;
+    expect(node({ estimated_crossing_class: "6" }).initialcost).toBeGreaterThan(10 * node({ highway: "traffic_signals", estimated_crossing_class: "6" }).initialcost);
+    expect(E.profile({ crossing: false })).not.toContain("estimated_crossing_class");
+  });
+
+  test("by distance: the right length, on quiet roads, over main roads at the lights", async () => {
+    const { rides, calls } = await plan({ goal: km(40) });
+    expect(rides).toHaveLength(3);
+    for (const r of rides) { expect(r.route.total).toBeGreaterThan(35000); expect(r.route.total).toBeLessThan(45000); expect(r.sv.longestMajor).toBeLessThan(900); expect(r.sv.quiet / r.sv.total).toBeGreaterThan(0.95); expect(r.route.loop).toBe(true); }
+    expect(rides[0].sv.checked).toBe(true);
+    expect(rides[0].sv.crossings).toBe(0);                  // every main road crossed at a light
+    expect(rides[0].sv.litCrossings).toBeGreaterThan(1);
+    expect(calls.route).toBeLessThan(18);                   // a free public router: few, and never many at once
+    expect(E.alike(rides[0].raw, rides[1].raw)).toBeLessThan(0.7);
+    const again = await plan({ goal: km(40), turn: 1 });    // "show me others"
+    expect(E.alike(rides[0].raw, again.rides[0].raw)).toBeLessThan(0.95);
+  });
+
+  test("the most climbing: laps of the best hill when they help, and none when they're off", async () => {
+    const quiet = (await plan({ goal: km(40) })).rides[0], laps = (await plan({ goal: km(40), style: "climb" })).rides[0], once = (await plan({ goal: km(40), style: "climb", laps: false })).rides[0];
+    expect(laps.route.gain).toBeGreaterThan(300);
+    expect(laps.route.gain).toBeGreaterThan(3 * once.route.gain);
+    expect(once.route.gain).toBeGreaterThan(quiet.route.gain + 30);
+    expect(laps.laps[0].n).toBeGreaterThan(4);
+    expect(laps.name).toMatch(/^\d+ × the hill/);
+    expect(once.laps).toEqual([]);
+    expect(laps.route.total).toBeLessThan(44000);
+    expect(E.canLap(laps.raw, 0, 800, [{ kind: "cross", along: 400 }])).toBe(false);   // never turning round across a main road
+  });
+
+  test("the most dirt, for a time; and none when you want pavement", async () => {
+    const dirt = (await plan({ goal: { kind: "time", secs: 7200 }, style: "gravel" })).rides[0], paved = (await plan({ goal: { kind: "time", secs: 7200 }, paved: true })).rides[0];
+    expect(dirt.sv.dirt / dirt.sv.total).toBeGreaterThan(0.7);
+    expect(paved.sv.dirt).toBe(0);
+    for (const r of [dirt, paved]) { expect(r.secs).toBeGreaterThan(6300); expect(r.secs).toBeLessThan(8300); }
+  });
+
+  test("a workout: short hard efforts up a hill, long ones on a clear road", async () => {
+    expect(E.terrainFor(E.efforts(VO2))).toBe("hill"); expect(E.terrainFor(E.efforts(THR))).toBe("road");
+    const hill = (await plan({ goal: { kind: "workout", steps: VO2 } })).rides[0];
+    expect(hill.fit.efforts).toHaveLength(5);
+    expect(hill.fit.clean).toBe(5);
+    for (const e of hill.fit.efforts) expect(e.up).toBeGreaterThan(0.6);
+    expect(hill.fit.efforts[0].at).toBeGreaterThanOrEqual(0.85 * 15 * 60 - 1);
+    const road = (await plan({ goal: { kind: "workout", steps: THR } })).rides[0];
+    expect(road.fit.missed).toBe(0);
+    expect(road.fit.clean).toBeGreaterThanOrEqual(2);
+    for (const e of road.fit.efforts) expect(e.sight).toBeGreaterThan(0.7);
+    // short on-offs stay together: one stretch of road for the set
+    expect(E.efforts([step(10, "z2", "Warm-up"), ...Array.from({ length: 16 }, (_, i) => step(0.5, i % 2 ? "z1" : "max", "30 s")), step(10, "z1", "Cool-down")]).filter(i => i.hard)).toHaveLength(1);
+    // the marks ride mode calls out sit where they belong, laps or not
+    const kept = C.analyze(E.toRoute(hill)), starts = kept.pois.filter(p => /^Effort \d: /.test(p.name));
+    expect(starts.map(p => p.along)).toEqual(hill.fit.efforts.map(e => Math.round(e.from)));
+    expect(C.analyze(C.unstore(JSON.parse(JSON.stringify(C.storable(E.toRoute(hill), { id: "x" }))))).pois).toHaveLength(kept.pois.length);
+  });
+
+  test("your speed comes from your own rides", () => {
+    const past = (kph, hr = 0.85, dirt = 0) => Array.from({ length: 9 }, () => [40, 250, Math.round(40 / kph * 60), hr, dirt]);
+    const slow = E.rider({ weight_kg: 75, past: past(23) }), fast = E.rider({ weight_kg: 75, past: past(31) });
+    expect(fast.ftp).toBeGreaterThan(slow.ftp + 40);
+    expect(E.rider({ weight_kg: 75, past: past(27, 0.95) }).ftp).toBeLessThan(E.rider({ weight_kg: 75, past: past(27, 0.75) }).ftp);   // the same speed at a higher heart rate: less in hand
+    expect(slow).toMatchObject({ from: "rides", rides: 9 });
+    expect(E.rider({ ftp: 250 })).toMatchObject({ ftp: 250, from: "ftp" });
+    expect(E.rider({ past: [["x"], null, [40, 1e9, -1]] })).toMatchObject({ from: "guess" });
+    const raw = E.parse(W.route([W.HOME, W.at(8000, 0), W.at(8000, 8000), W.HOME], [], E.profile())), rt = C.analyze({ name: "", points: raw.points }), co = E.course(raw, rt);
+    expect(E.rideTime(co, fast, [])).toBeLessThan(E.rideTime(co, slow, []));
+    expect(E.rideTime(co, fast, [{ kind: "stop", along: 100 }])).toBeGreaterThan(E.rideTime(co, fast, []));
+  });
+
+  test("reading the router's answer: roads, dead ends cut, bridges aren't crossings, avoided places avoided", async () => {
+    const raw = E.parse(W.route([W.HOME, W.at(4800, 0)], [], E.profile()));
+    expect(raw.points.every(p => p.w >= 0)).toBe(true);
+    expect(raw.ways.map(w => w.highway)).toContain("tertiary");
+    const there = [0, 100, 200, 300].map(e => ({ ...W.at(e, 0), w: 0, n: null, ele: 1 })), spur = [100, 200, 100].map(n => ({ ...W.at(300, n), w: 0, n: null, ele: 1 })), on = [300, 400, 500].map(e => ({ ...W.at(e, 0), w: 0, n: null, ele: 1 }));
+    expect(E.pruneSpurs([...there, ...spur, ...on])).toHaveLength(6);
+    const crossing = { type: "way", tags: { highway: "primary", ref: "M-43" }, geometry: [W.at(300, -500), W.at(300, 0), W.at(300, 500)] }, line = { points: [...there, ...on.slice(1)], ways: [{ highway: "unclassified" }] };
+    expect(E.crossings(line, { elements: [crossing] })).toMatchObject([{ lit: false, road: "M-43" }]);
+    expect(E.crossings(line, { elements: [crossing, { type: "node", ...W.at(320, 10) }] })).toMatchObject([{ lit: true }]);
+    expect(E.crossings(line, { elements: [{ ...crossing, geometry: [W.at(250, -500), W.at(250, 500)] }] })).toEqual([]);   // it passes over: no shared point
+    expect(E.crossings(line, { elements: [{ ...crossing, tags: { highway: "secondary", maxspeed: "35 mph" } }] })).toEqual([]);
+    expect(E.crossings(line, { elements: [{ ...crossing, tags: { highway: "secondary", maxspeed: "55 mph" } }] })).toHaveLength(1);
+    const base = (await plan({ goal: km(30) })).rides[0], spot = base.raw.points[Math.round(base.raw.points.length / 16) * 8];   // a junction halfway round
+    for (const r of (await plan({ goal: km(30), avoid: [spot] })).rides) expect(Math.min(...r.raw.points.map(p => C.hav(p, spot)))).toBeGreaterThan(50);
+    const by = W.at(3200, -3200);
+    for (const r of (await plan({ goal: km(40), through: [by] })).rides) expect(Math.min(...r.raw.points.map(p => C.hav(p, by)))).toBeLessThan(450);
+  });
+
+  test("it carries on without heights or OpenStreetMap, and says so when the router is down", async () => {
+    const no = async () => { throw new Error("busy"); };
+    const r = (await plan({ goal: km(30), style: "climb" }, { heights: no, crossings: no })).rides;
+    expect(r.length).toBeGreaterThan(0);
+    expect(r[0].sv.checked).toBe(false);
+    await expect(plan({ goal: km(30) }, { route: no })).rejects.toThrow("router");
+  });
+
+  test("ride mode keeps its place on hill laps", () => {
+    // 1 km out, then a 600 m hill ridden up, down, up and down again on the same road
+    const out = [], put = e => out.push({ ...W.at(e, 0), ele: 200 + Math.max(0, e - 1000) * 0.06 });
+    for (let e = 0; e <= 1600; e += 20) put(e);
+    for (let lap = 0; lap < 2; lap++) { for (let e = 1580; e >= 1000; e -= 20) put(e); if (!lap) for (let e = 1020; e <= 1600; e += 20) put(e); }
+    const route = C.analyze({ name: "laps", points: out }), nav = C.navigator(route);
+    let d = 0, now = 0, worst = 0, wrong = false;
+    for (; d < route.total - 30; d += 6) { const p = C.pointAt(route, d), s = nav.update({ lat: p.lat, lon: p.lon, acc: 5 }, C.pointAt(route, d + 5).brg, 6, (now += 1000)); worst = Math.max(worst, Math.abs(s.along - d)); wrong ||= s.wrongWay; }
+    expect(worst).toBeLessThan(40);
+    expect(wrong).toBe(false);
+  });
+});
+
+const H = { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" };
+/** The services, over the county. `old`: a router whose map data doesn't know crossings. @param {import("@playwright/test").Page} page */
+async function world(page, { old = false, down = false } = {}) {
+  const calls = { profiles: [], routes: [], osm: 0 }, profiles = new Map(), ctx = page.context(), json = o => ({ status: 200, headers: H, body: JSON.stringify(o) });
+  const points = s => s.split("|").map(x => { const [lon, lat, r] = x.split(",").map(Number); return { lon, lat, r }; });
+  await ctx.route("https://brouter.de/**", r => {
+    const u = new URL(r.request().url());
+    if (down) return r.fulfill({ status: 503, headers: H, body: "" });
+    if (u.pathname === "/brouter/profile") {
+      const text = r.request().postData() || "", id = `custom_${1000 + calls.profiles.length}`;
+      calls.profiles.push(text); profiles.set(id, text);
+      return r.fulfill(json({ profileid: id, ...(old && text.includes("estimated_crossing_class") ? { error: "Profile error: unknown lookup" } : {}) }));
+    }
+    calls.routes.push(u);
+    const walls = (u.searchParams.get("polylines") || "").split("|").filter(Boolean).map(w => { const a = w.split(",").map(Number); return Array.from({ length: a.length / 2 }, (_, i) => ({ lon: a[2 * i], lat: a[2 * i + 1] })); });
+    return r.fulfill(json(W.route(points(u.searchParams.get("lonlats") || ""), u.searchParams.get("nogos") ? points(u.searchParams.get("nogos") || "") : [], profiles.get(u.searchParams.get("profile")), walls)));
+  });
+  await ctx.route("https://api.open-meteo.com/**", r => {
+    const u = new URL(r.request().url());
+    if (!u.pathname.endsWith("/elevation")) return r.fulfill(json({ current: { wind_speed_10m: 18, wind_direction_10m: 270 } }));
+    const lo = (u.searchParams.get("longitude") || "").split(",").map(Number);
+    return r.fulfill(json({ elevation: (u.searchParams.get("latitude") || "").split(",").map((la, i) => W.ground({ lat: +la, lon: lo[i] })) }));
+  });
+  await ctx.route("https://overpass-api.de/**", r => { calls.osm++; return r.fulfill(json(W.osm())); });
+  await ctx.route("https://tiles.openfreemap.org/**", r => r.fulfill(json({ version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": "#e7e3da" } }] })));
+  return calls;
+}
+const now = new Date(), TODAY = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+const CFG = { lthr: 160, ftp: 220, weight_kg: 75, units: "imperial", days: [{ date: TODAY, title: "VO2 intervals", session: "5 × 3 min.", minutes: 55, indoor: false, steps: VO2 }, { date: TODAY, title: "Commute in", minutes: 40, leg: "in", steps: [step(40, "z2", "Ride in")] }] };
+const setUp = (page, cfg = /** @type {any} */ (CFG), home = true) => page.addInitScript(([c, h]) => {
+  if (localStorage.getItem("fitness-ride-config")) return;
+  localStorage.setItem("fitness-ride-config", JSON.stringify(c)); localStorage.setItem("fitness-units", "mi");
+  if (h) localStorage.setItem("fitness-ride-home", JSON.stringify(h));
+}, [cfg, home ? W.HOME : null]);
+const found = page => expect(page.locator("#find")).toHaveText("Show me others", { timeout: 25_000 });
+
+test.describe("the planner's page", () => {
+  test("a distance, three rides, and one kept and opened in ride mode", async ({ page }) => {
+    const problems = watch(page), calls = await world(page);
+    await setUp(page, { ...CFG, days: [] });
+    await page.goto("/route.html");
+    await page.getByRole("button", { name: "Distance", exact: true }).click();
+    await expect(page.locator("#amount")).toHaveText("25mi");
+    await page.getByRole("button", { name: "Less", exact: true }).click();
+    await page.getByRole("button", { name: "Most dirt" }).click();
+    expect(await axe(page)).toEqual([]);
+    await page.getByRole("button", { name: "Find my ride" }).click();
+    await found(page);
+    await expect(page.locator("#rides > li")).toHaveCount(3);
+    await expect(page.locator("#rides > li.on")).toContainText("Dirt loop");
+    await expect(page.locator("#rides > li.on .facts")).toContainText("Main-road crossings");
+    expect(calls.profiles).toHaveLength(1);                                       // its road preferences go up once
+    expect(calls.routes.every(u => u.searchParams.get("profile") === "custom_1000")).toBe(true);
+    expect(await axe(page)).toEqual([]);
+    await page.locator("#rides .pick").nth(1).click();
+    await expect(page.locator("#rides .pick").nth(1)).toHaveAttribute("aria-expanded", "true");
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "GPX" }).click();
+    expect((await download).suggestedFilename()).toMatch(/^Dirt-loop-.*mi\.gpx$/);
+    await page.getByRole("button", { name: "Ride it" }).click();
+    await page.waitForURL("**/ride.html?page=map");
+    await expect.poll(() => page.evaluate(() => /** @type {any} */ (window).__ride?.NAV.route?.name)).toMatch(/^Dirt loop .* mi$/);
+    expect(problems).toEqual([]);
+  });
+
+  test("today's workout opens straight from the dashboard's link, and finds a hill for it", async ({ page }) => {
+    const problems = watch(page);
+    await world(page); await setUp(page);
+    await page.goto(`/route.html?day=${TODAY}`);
+    await expect(page.locator("#day option")).toHaveCount(1);                     // a commute's road is set: not offered
+    await expect(page.locator("#day-what")).toContainText("Best up a hill");
+    await found(page);
+    const on = page.locator("#rides > li.on");
+    await expect(on).toContainText("× the hill"); await expect(on).toContainText("every effort uninterrupted");
+    await expect(on.locator(".facts")).toContainText("Effort 5 · 3 min");
+    await on.getByRole("button", { name: "Save" }).click();
+    await expect(on.getByRole("button", { name: "Saved" })).toBeDisabled();
+    const rows = await page.evaluate(() => /** @type {any} */ (window).FitnessUI.db.all("routes"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].marks.filter(m => /^Effort \d: 3 min VO2/.test(m.name))).toHaveLength(5);
+    expect(problems).toEqual([]);
+  });
+
+  test("a tap on the map starts there, goes through there or never goes there", async ({ page }) => {
+    const calls = await world(page);
+    await setUp(page, { ...CFG, days: [] });
+    await page.goto("/route.html");
+    await page.waitForFunction(() => /** @type {any} */ (window).__route);
+    const tap = (e, n, what) => page.evaluate(([p, w]) => { /** @type {any} */ (window).__route.tapped(p.lat, p.lon); /** @type {any} */ (document.querySelector(`[data-pin=${w}]`)).click(); }, /** @type {[any, string]} */ ([W.at(e, n), what]));
+    await tap(1600, 1600, "start"); await tap(3200, 0, "through"); await tap(-1600, 0, "avoid");
+    await expect(page.locator("#from-what")).toHaveText("the pin on the map");
+    await expect(page.locator("#pins li")).toHaveCount(2);
+    await page.locator("#find").click();
+    await found(page);
+    expect(calls.routes[0].searchParams.get("lonlats").split("|")[0]).toBe(`${W.at(1600, 1600).lon.toFixed(6)},${W.at(1600, 1600).lat.toFixed(6)}`);
+    expect(calls.routes.every(u => (u.searchParams.get("nogos") || "").startsWith(`${W.at(-1600, 0).lon.toFixed(6)},`))).toBe(true);
+    await page.reload();
+    await page.locator("#more-opts summary").click();
+    await expect(page.locator("#pins li")).toHaveCount(1);                        // avoided for good, until you say otherwise
+    await page.getByRole("button", { name: "Remove Avoid 1" }).click();
+    await expect(page.locator("#pins li")).toHaveCount(0);
+  });
+
+  test("an older router, no router, no location: it says what to do", async ({ page, context }) => {
+    const calls = await world(page, { old: true });
+    await setUp(page, { ...CFG, days: [] });
+    await page.goto("/route.html");
+    await page.locator("#find").click();
+    await found(page);
+    expect(calls.profiles).toHaveLength(2);
+    expect(calls.profiles[1]).not.toContain("estimated_crossing_class");
+    const bare = await context.newPage();
+    await context.unroute("https://brouter.de/**");
+    await world(bare, { down: true });
+    await bare.goto("/route.html");
+    await bare.locator("#find").click();
+    await expect(bare.locator("#msg")).toContainText("The route service didn't answer");
+    await bare.evaluate(() => localStorage.removeItem("fitness-ride-home"));
+    await bare.reload();
+    await bare.locator("#find").click();
+    await expect(bare.locator("#msg")).toContainText("Tap the map where you start");
+  });
+
+  test("a small phone: everything you need to ask fits, and nothing scrolls sideways", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await world(page); await setUp(page);
+    await page.goto("/route.html");
+    const box = await page.locator("#find").boundingBox();
+    expect((box?.y ?? 9999) + (box?.height ?? 0)).toBeLessThanOrEqual(740);
+    await page.locator("#find").click();
+    await found(page);
+    await expect.poll(async () => (await page.locator("#rides .pick").first().boundingBox())?.y ?? 9999).toBeLessThan(420);   // the rides come up under the map
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+
+  test("the dashboard and ride mode lead here", async ({ page }) => {
+    await world(page);
+    await page.goto("/");
+    await page.evaluate(d => { localStorage.setItem("fitness-dashboard", JSON.stringify(d)); localStorage.setItem("fitness-ride-config", JSON.stringify(d.ride)); }, DATA);
+    await page.goto("/#ride"); await page.reload();
+    await expect(page.locator("#ride-mode a", { hasText: "Find a ride" })).toHaveAttribute("href", "route.html");
+    expect(DATA.ride.past.length).toBeGreaterThan(4);
+    await page.goto("/route.html");
+    await expect(page.locator("#speed")).toContainText("learned from your last");
+    await page.goto("/ride.html?page=map");
+    await page.locator("#btn-routes").click();
+    await expect(page.getByRole("link", { name: "Find me a ride" })).toHaveAttribute("href", "route.html");
+  });
+});
