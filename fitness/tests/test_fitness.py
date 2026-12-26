@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -316,7 +317,8 @@ def test_route_planner_page_and_past_rides(tmp_path, cfg):
     build.render(data, tmp_path / "index.html", cfg)
     page = (tmp_path / "route.html").read_text()
     assert page == build.route_page() and "__CSP__" not in page and "script-src 'self' 'sha256-" in page and "/*__ROUTE" not in page and "/*__RIDE_CORE__*/" not in page
-    assert "https://brouter.de" in page and '"lthr"' not in page
+    allowed = [re.search(r"connect-src [^;]*;", html)[0] for html in (page, build.ride_page(None))]
+    assert allowed[0] == allowed[1] and '"lthr"' not in page   # the same few services as ride mode, and none of your data
 
 
 def test_installable_app_and_phone_link(tmp_path, cfg):
