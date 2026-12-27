@@ -4,6 +4,7 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { DATA, watch, axe } from "./fixtures.mjs";
+import { encodeTile } from "./mvt.mjs";
 import * as W from "./roads.mjs";
 
 test.use({ baseURL: "http://127.0.0.1:8766" });
@@ -11,8 +12,8 @@ test.describe.configure({ mode: "parallel" });   // the page spaces its requests
 
 const g = /** @type {any} */ (globalThis);
 g.self = g;
-for (const f of ["ride-core.js", "route-core.js"]) (0, eval)(readFileSync(new URL(`../site/${f}`, import.meta.url), "utf8"));
-const E = g.RouteCore, C = g.RideCore;
+for (const f of ["ride-core.js", "dirt-core.js", "route-core.js"]) (0, eval)(readFileSync(new URL(`../site/${f}`, import.meta.url), "utf8"));
+const E = g.RouteCore, C = g.RideCore, D = g.DirtCore;
 
 const step = (min, zone, name) => ({ min, zone, name });
 const VO2 = [step(15, "z2", "Warm-up"), ...[1, 2, 3, 4, 5].flatMap(i => [step(3, "z5", `VO2 ${i}/5`), step(3, "z1", "Easy")]), step(10, "z1", "Cool-down")];
@@ -21,9 +22,11 @@ const you = E.rider({ ftp: 220, weight_kg: 75 });
 /** Plans on the county. @param {any} ask @param {any} [over] */
 async function plan(ask, over = {}) {
   const calls = { route: 0, osm: 0 };
-  const io = { route: async (p, n, s, walls) => { calls.route++; return W.route(p, n, E.profile({ style: s, paved: !!ask.paved }), walls); }, heights: async p => p.map(W.ground), crossings: async () => { calls.osm++; return W.osm(); }, ...over };
+  const io = { route: async (p, n, s, walls) => { calls.route++; return W.route(p, n, E.profile({ style: s, paved: !!ask.paved }), walls); }, heights: async p => p.map(W.ground), crossings: async () => { calls.osm++; return W.osm(); }, tiles: async () => ONE(W.mapLines()), ...over };
   return { rides: await E.plan({ start: W.HOME, you, ...ask }, io), calls };
 }
+/** Lines as one big decoded tile (zoom 8 holds the whole county). */
+const ONE = lines => [{ tile: [8, 67, 94], lines }];
 const km = n => ({ kind: "distance", metres: n * 1000 });
 
 test.describe("the planner's engine", () => {
@@ -77,9 +80,57 @@ test.describe("the planner's engine", () => {
 
   test("the most dirt, for a time; and none when you want pavement", async () => {
     const dirt = (await plan({ goal: { kind: "time", secs: 7200 }, style: "gravel" })).rides[0], paved = (await plan({ goal: { kind: "time", secs: 7200 }, paved: true })).rides[0];
-    expect(dirt.sv.dirt / dirt.sv.total).toBeGreaterThan(0.7);
+    expect(dirt.sv.dirt / dirt.sv.total).toBeGreaterThan(0.85);
+    expect(dirt.sv.repeat / dirt.sv.total).toBeLessThan(0.06);                        // different dirt, not the same mile twice
     expect(paved.sv.dirt).toBe(0);
     for (const r of [dirt, paved]) { expect(r.secs).toBeGreaterThan(6300); expect(r.secs).toBeLessThan(8300); }
+  });
+
+  test("the dirt network: what counts, and which dead ends are worth it", async () => {
+    const way = (props, ...pts) => ({ props, coords: pts.map(([e, n]) => { const p = W.at(e, n); return [p.lon, p.lat]; }) }), paved = { class: "minor", surface: "paved" }, dirt = { class: "minor", surface: "unpaved" };
+    const kinds = [[dirt, 1], [{ class: "track" }, 0.7], [{ class: "path", subclass: "path" }, 0.7], [{ class: "path", subclass: "cycleway", surface: "unpaved" }, 1], [{ class: "path", subclass: "path", surface: "paved" }, 0], [{ class: "path", subclass: "cycleway" }, 0], [paved, 0]];
+    for (const [p, d] of kinds) expect(D.kind(p).dirt).toBe(d);
+    for (const p of [{ class: "motorway" }, { ...dirt, access: "no" }, { class: "path", subclass: "path", bicycle: "no" }, { class: "path", subclass: "footway", surface: "unpaved" }, { class: "path", subclass: "steps" }, { class: "service", service: "driveway", surface: "unpaved" }]) expect(D.kind(p)).toBeNull();
+    // a 6 km square of paved road with things hanging off it
+    const square = way(paved, [0, 0], [6000, 0], [6000, 6000], [0, 6000], [0, 0]);
+    const g = D.loopsOnly(D.network(ONE([square,
+      way(paved, [3000, 0], [3000, -900]),                                            // a paved dead end: never
+      way(dirt, [1000, 0], [1000, -900]), way(dirt, [1000, -700], [1200, -700]),      // a dirt one, 900 m: worth the turn (its 200 m side street isn't)
+      way(dirt, [2000, 0], [2000, -200]),                                             // a scrap of dirt
+      way(dirt, [0, 3000], [6000, 3000]),                                             // dirt right across, its ends on the paved roads
+      way({ class: "path", subclass: "path" }, [500, 12], [5500, 12]), way(paved, [500, 0], [500, 12]), way(paved, [5500, 0], [5500, 12]),   // a path beside a road: paved, whatever isn't said
+      way(paved, [6000, 5000], [6300, 5000]), way({ class: "path", subclass: "path" }, [6300, 5000], [7800, 5000], [7800, 6500], [6300, 6500], [6300, 5000]),   // trails behind a short access road
+    ]), W.HOME));
+    const has = (e, n) => D.finder(g)(W.at(e, n)), len = D.all(g).len;
+    expect(has(1000, -800)).toBe(1); expect(has(1100, -700)).toBe(0); expect(has(2000, -100)).toBe(0); expect(has(3000, 3000)).toBe(1); expect(has(3000, 12)).toBe(0); expect(has(7000, 5000)).toBe(0.7);
+    expect(len).toBeGreaterThan(900 + 6000 + 6000 - 60); expect(len).toBeLessThan(900 + 6000 + 6000 + 60);
+    expect(g.E.some(e => e.pts.some(p => g.ll(p).lat < W.at(0, -950).lat || (Math.abs(g.ll(p).lon - W.at(3000, 0).lon) < 1e-5 && g.ll(p).lat < W.at(0, -10).lat)))).toBe(false);
+    const [r] = await (await D.solver(g, 40000)).rides(34000);
+    expect(r.dirt).toBeGreaterThan(11500); expect(r.len).toBeLessThan(35100);
+    // the same place twice over a tile edge is still one road
+    const [a, b] = [D.tiles(W.HOME, 3000), D.tiles(W.HOME, 20000)];
+    expect(new Set(a.map(String)).size).toBe(a.length); expect(b.filter(t => t[0] === 13).length).toBeGreaterThan(10);
+    expect(b.filter(t => t[0] === 14).every(([, x, y]) => !b.some(([z, X, Y]) => z === 13 && X === x >> 1 && Y === y >> 1))).toBe(true);
+  });
+
+  test("a stub stays only when it's the point: dirt on a dirt ride, a hill on a climbing one, a place you asked for", async () => {
+    const p = (e, n, ele = 1) => ({ ...W.at(e, n), w: 0, n: null, ele }), road = [0, 200, 400, 600].map(e => p(e, 0)), on = [800, 1000, 3000, 6000].map(e => p(e, 0)), len = l => l.reduce((a, q, i) => a + (i ? C.hav(l[i - 1], q) : 0), 0);
+    const stub = [150, 300, 450, 460, 450, 300, 150, 0].map(n => p(600, n)), block = [[600, 200], [800, 200], [800, 0], [600, 0]].map(([e, n]) => p(e, n));
+    expect(len(E.cutStubs([...road, ...stub, ...on]))).toBeCloseTo(6000, -2);
+    expect(len(E.cutStubs([...road, ...block, ...on]))).toBeCloseTo(6000, -2);          // round the block and back
+    expect(len(E.cutStubs([...road, ...stub, ...on], () => true))).toBeGreaterThan(6900);
+    // a router that always turns into a dead end on the way: gone from a quiet ride, kept where you asked to go
+    const side = W.at(0, -400), detour = async (q, n, s, walls) => { const j = W.route(q, n, E.profile({ style: s }), walls), c = j.features[0].geometry.coordinates; const k = c.findIndex((x, i) => i > 8 && Math.abs(x[0] - W.HOME.lon) < 1e-6); if (k < 0) return j; const [lon, lat, e] = c[k]; c.splice(k + 1, 0, [lon + 0.004, lat, e], [lon + 0.008, lat, e], [lon + 0.004, lat, e], [lon, lat, e]); return j; };
+    expect(side).toBeTruthy();
+    for (const r of (await plan({ goal: km(30) }, { route: detour })).rides) expect(len(E.cutStubs(r.raw.points))).toBeCloseTo(len(r.raw.points), 0);
+  });
+
+  test("a dirt ride still comes when the router's down or the map is: from the map's own roads, or as an ordinary loop", async () => {
+    const no = async () => { throw Object.assign(new Error("busy"), { down: true }); };
+    const [r] = (await plan({ goal: km(40), style: "gravel" }, { route: no })).rides;
+    expect(r.sv.dirt / r.sv.total).toBeGreaterThan(0.8); expect(r.route.hasEle).toBe(true); expect(Math.abs(r.route.total - 40000)).toBeLessThan(4000);
+    const [q] = (await plan({ goal: km(41), avoid: [W.at(9000, 9000)], style: "gravel" }, { tiles: no })).rides;
+    expect(q.sv.dirt / q.sv.total).toBeGreaterThan(0.6);
   });
 
   test("a workout: short hard efforts up a hill, long ones on a clear road", async () => {
@@ -126,7 +177,7 @@ test.describe("the planner's engine", () => {
     expect(raw.points.every(p => p.w >= 0)).toBe(true);
     expect(raw.ways.map(w => w.highway)).toContain("tertiary");
     const there = [0, 100, 200, 300].map(e => ({ ...W.at(e, 0), w: 0, n: null, ele: 1 })), spur = [100, 200, 100].map(n => ({ ...W.at(300, n), w: 0, n: null, ele: 1 })), on = [300, 400, 500].map(e => ({ ...W.at(e, 0), w: 0, n: null, ele: 1 }));
-    expect(E.pruneSpurs([...there, ...spur, ...on])).toHaveLength(6);
+    expect(E.cutStubs([...there, ...spur, ...on])).toHaveLength(6);
     const crossing = { type: "way", tags: { highway: "primary", ref: "M-43" }, geometry: [W.at(300, -500), W.at(300, 0), W.at(300, 500)] }, line = { points: [...there, ...on.slice(1)], ways: [{ highway: "unclassified" }] };
     expect(E.crossings(line, { elements: [crossing] })).toMatchObject([{ lit: false, road: "M-43" }]);
     expect(E.crossings(line, { elements: [crossing, { type: "node", ...W.at(320, 10) }] })).toMatchObject([{ lit: true }]);
@@ -160,10 +211,11 @@ test.describe("the planner's engine", () => {
   });
 });
 
+const LINES = W.mapLines();
 const H = { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" };
 /** The services, over the county. `old`: a router whose map data doesn't know crossings. @param {import("@playwright/test").Page} page */
 async function world(page, { old = false, down = false, refuse = 0 } = {}) {
-  const calls = { profiles: [], routes: [], osm: 0 }, profiles = new Map(), ctx = page.context(), json = o => ({ status: 200, headers: H, body: JSON.stringify(o) });
+  const calls = { profiles: [], routes: [], osm: 0, tiles: 0 }, profiles = new Map(), ctx = page.context(), json = o => ({ status: 200, headers: H, body: JSON.stringify(o) });
   const points = s => s.split("|").map(x => { const [lon, lat, r] = x.split(",").map(Number); return { lon, lat, r }; });
   await ctx.route("https://brouter.de/**", r => {
     const u = new URL(r.request().url());
@@ -185,7 +237,13 @@ async function world(page, { old = false, down = false, refuse = 0 } = {}) {
     return r.fulfill(json({ elevation: (u.searchParams.get("latitude") || "").split(",").map((la, i) => W.ground({ lat: +la, lon: lo[i] })) }));
   });
   await ctx.route("https://overpass-api.de/**", r => { calls.osm++; return r.fulfill(json(W.osm())); });
-  await ctx.route("https://tiles.openfreemap.org/**", r => r.fulfill(json({ version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": "#e7e3da" } }] })));
+  await ctx.route("https://tiles.openfreemap.org/planet", r => r.fulfill(json({ tiles: ["https://tiles.openfreemap.org/planet/test/{z}/{x}/{y}.pbf"] })));
+  await ctx.route("https://tiles.openfreemap.org/planet/test/**", r => {
+    calls.tiles++;
+    const [z, x, y] = r.request().url().match(/(\d+)\/(\d+)\/(\d+)\.pbf/).slice(1).map(Number);
+    return r.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/x-protobuf" }, body: Buffer.from(encodeTile(z, x, y, { transportation: LINES })) });
+  });
+  await ctx.route("https://tiles.openfreemap.org/styles/**", r => r.fulfill(json({ version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": "#e7e3da" } }] })));
   return calls;
 }
 const now = new Date(), TODAY = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -211,6 +269,8 @@ test.describe("the planner's page", () => {
     await found(page);
     await expect(page.locator("#rides > li")).toHaveCount(3);
     await expect(page.locator("#rides > li.on")).toContainText("Dirt loop");
+    expect(calls.tiles).toBeGreaterThan(20);
+    await expect(page.locator("#key-all")).toBeVisible();                         // all the dirt in reach is on the map too
     await expect(page.locator("#rides > li.on .facts")).toContainText("Main-road crossings");
     expect(calls.profiles).toHaveLength(1);                                       // its road preferences go up once
     expect(calls.routes.every(u => u.searchParams.get("profile") === "custom_1000")).toBe(true);

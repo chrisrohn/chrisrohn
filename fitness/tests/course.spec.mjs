@@ -62,6 +62,8 @@ test.describe("the race's course", () => {
     const tomorrow = new Date(today.getTime() + 864e5);
     await page.goto(rideLink({ race: { name: "Bell's Iceman Cometh Challenge", date: iso(tomorrow), course: COURSE.share } }));
     await expect(page.locator("#btn-start")).toBeVisible();
+    const started = () => page.waitForFunction(() => /** @type {any} */ (window).__ride);   // the button is there before ride mode has finished starting
+    await started();
     const routes = () => page.evaluate(async () => (await /** @type {any} */ (window).__ride.DB.all("routes")).map(r => ({ id: r.id, name: r.name, n: r.points.length, dist: r.dist })));
     await expect.poll(routes).toEqual([{ id: COURSE.share.id, name: "2026 Iceman", n: COURSE.share.points.length, dist: expect.any(Number) }]);
     const [r] = await routes();
@@ -75,6 +77,7 @@ test.describe("the race's course", () => {
     expect(await routes()).toHaveLength(1);
 
     // chosen once: clear it and reload, and it stays cleared
+    await started();
     await page.evaluate(() => /** @type {any} */ (window).__ride.useRoute(null));
     await page.goto("about:blank");
     await page.goto(rideLink({ race: { name: "Bell's Iceman Cometh Challenge", date: iso(today), course: COURSE.share } }));

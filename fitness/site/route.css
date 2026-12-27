@@ -69,6 +69,6 @@ body.finder { --tap: 44px; }
 .mapnote:not([hidden]) ~ .key { top: 48px; }
 .key li { display: flex; align-items: center; gap: var(--sp-2); }
 .key i { width: 18px; height: 4px; background: var(--accent); }
-.key .k-path { background: var(--s2); } .key .k-dirt { background: var(--s3); } .key .k-major { background: var(--ink); } .key .k-effort { background: var(--s2); height: 9px; opacity: .4; }
+.key .k-path { background: var(--s2); } .key .k-dirt { background: var(--s3); } .key .k-major { background: var(--ink); } .key .k-all { background: var(--s3); height: 2px; opacity: .7; } .key .k-effort { background: var(--s2); height: 9px; opacity: .4; }
 .dot { width: 26px; height: 26px; display: grid; place-items: center; background: var(--ink); color: var(--page); border: 2px solid var(--page); font: 700 12px/1 var(--font); }
 .dot.start { border-radius: 50%; background: var(--accent); color: #ffffff; } .dot.avoid { background: var(--crit); color: #ffffff; } .dot.cross { background: var(--warn); color: #111111; } .dot.light { background: var(--good-ink); color: #ffffff; width: 18px; height: 18px; font-size: 9px; }
