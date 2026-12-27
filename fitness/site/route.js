@@ -41,23 +41,26 @@
   const saved = jget("fitness-route-ask", {}) || {}, q = new URLSearchParams(location.search), asked = days.findIndex(d => d.date === q.get("day"));
   const num = (x, lo, hi, d) => (Number.isFinite(+x) && +x >= lo && +x <= hi ? +x : d), one = (x, xs) => (xs.includes(x) ? x : xs[0]);
   const A = {
-    goal: asked >= 0 ? "workout" : days[0] && days[0].date === today && !days[0].inside ? "workout" : one(saved.goal, ["time", "distance", "workout"]),
-    day: Math.max(0, asked), mins: num(saved.mins, 30, 720, 90), dist: num(saved.dist, 5, 200, km ? 40 : 25), kind: one(saved.kind, ["quiet", "climb", "gravel"]), land: "auto",
+    goal: asked >= 0 ? "workout" : days[0] && days[0].date === today && !days[0].inside ? "workout" : one(saved.goal, ["time", "distance", "workout", "climb"]),
+    day: Math.max(0, asked), mins: num(saved.mins, 30, 720, 90), dist: num(saved.dist, 5, 200, km ? 40 : 25), kind: one(saved.kind, ["quiet", "climb", "gravel"]), climb: num(saved.climb, 50, 20000, km ? 300 : 1000), top: one(saved.top, ["any", "paved", "dirt"]), land: "auto",
     paved: saved.paved === true, laps: saved.laps !== false, from: one(saved.from, ["home", "here"]),
   };
   if (!days.length && A.goal === "workout") A.goal = "time";
   if (!days.length) $("ask-form").querySelector("[data-goal=workout]").hidden = true;
-  const keepAsk = () => ls.set("fitness-route-ask", JSON.stringify({ goal: A.goal, mins: A.mins, dist: A.dist, kind: A.kind, paved: A.paved, laps: A.laps, from: A.from === "pin" ? "home" : A.from }));
+  const keepAsk = () => ls.set("fitness-route-ask", JSON.stringify({ goal: A.goal, mins: A.mins, dist: A.dist, kind: A.kind, climb: A.climb, top: A.top, paved: A.paved, laps: A.laps, from: A.from === "pin" ? "home" : A.from }));
   let home = point(jget("fitness-ride-home", null)), here = null, pinned = null, through = [], avoid = (jget("fitness-route-avoid", []) || []).map(point).filter(Boolean).slice(0, 40);
   const start = () => (A.from === "pin" ? pinned : A.from === "here" ? here : home);
   const msg = t => { $("msg").textContent = t; };
 
+  const nothing = () => (A.goal !== "climb" ? "Nothing the right size came back from here. Try another distance or start." : A.laps ? "Couldn't find that much climbing from here. Try less, or another start." : "There isn't that much climbing in reach without repeating a hill. Turn on repeats under Options, or try less.");
   const hardDay = () => A.goal === "workout" && days[A.day] && E.efforts(days[A.day].steps).some(i => i.hard);
   function paint() {
     const press = (sel, key, v) => all(sel).forEach(b => b.setAttribute("aria-pressed", String(b.dataset[key] === v)));
-    press("[data-goal]", "goal", A.goal); press("[data-kind]", "kind", A.kind); press("[data-land]", "land", A.land);
+    press("[data-goal]", "goal", A.goal); press("[data-kind]", "kind", A.kind); press("[data-land]", "land", A.land); press("[data-top]", "top", A.top);
     $("by-workout").hidden = A.goal !== "workout"; $("by-amount").hidden = A.goal === "workout";
-    $("kinds").hidden = hardDay(); $("lands").hidden = !hardDay();
+    $("kinds").hidden = hardDay() || A.goal === "climb"; $("tops").hidden = $("typed").hidden = A.goal !== "climb"; $("amount").hidden = A.goal === "climb"; $("o-paved-row").hidden = A.goal === "climb";
+    if (document.activeElement !== $("amount-in")) $("amount-in").value = String(A.climb);
+    $("amount-in").max = km ? "6000" : "20000"; $("amount-unit").textContent = `${km ? "m" : "ft"} up`; $("lands").hidden = !hardDay();
     if (A.goal === "workout") {
       const d = days[A.day]; $("day").value = String(A.day);
       const land = hardDay() ? E.terrainFor(E.efforts(d.steps)) : "";
@@ -76,11 +79,16 @@
     drawPins();
   }
   function changed() { ls.set("fitness-route-avoid", avoid.length ? JSON.stringify(avoid) : null); keepAsk(); paint(); }
-  all("[data-goal]").forEach(b => b.addEventListener("click", () => { A.goal = b.dataset.goal; changed(); }));
+  all("[data-goal]").forEach(b => b.addEventListener("click", () => { A.goal = b.dataset.goal; changed(); drawDirt(); }));
   all("[data-kind]").forEach(b => b.addEventListener("click", () => { A.kind = b.dataset.kind; if (A.kind === "gravel") A.paved = false; changed(); drawDirt(); }));
   all("[data-land]").forEach(b => b.addEventListener("click", () => { A.land = b.dataset.land; changed(); }));
+  all("[data-top]").forEach(b => b.addEventListener("click", () => { A.top = b.dataset.top; changed(); }));
   $("day").addEventListener("change", () => { A.day = +$("day").value; A.land = "auto"; changed(); });
-  const step = up => { if (A.goal === "distance") A.dist = Math.max(5, Math.min(km ? 200 : 150, A.dist + up * 5)); else A.mins = Math.max(30, Math.min(720, A.mins + up * 15)); changed(); };
+  const CLIMB = km ? [50, 6000, 50] : [100, 20000, 250];
+  const setClimb = v => { A.climb = Math.max(CLIMB[0], Math.min(CLIMB[1], Math.round(v))); };
+  $("amount-in").addEventListener("input", () => { const v = $("amount-in").valueAsNumber; if (v >= CLIMB[0] && v <= CLIMB[1]) { A.climb = Math.round(v); keepAsk(); } });
+  $("amount-in").addEventListener("change", () => { const v = $("amount-in").valueAsNumber; if (Number.isFinite(v)) setClimb(v); $("amount-in").value = String(A.climb); changed(); });
+  const step = up => { if (A.goal === "climb") { setClimb((up > 0 ? Math.floor(A.climb / CLIMB[2]) : Math.ceil(A.climb / CLIMB[2])) * CLIMB[2] + up * CLIMB[2]); $("amount-in").value = String(A.climb); } else if (A.goal === "distance") A.dist = Math.max(5, Math.min(km ? 200 : 150, A.dist + up * 5)); else A.mins = Math.max(30, Math.min(720, A.mins + up * 15)); changed(); };
   $("less").addEventListener("click", () => step(-1)); $("more").addEventListener("click", () => step(1));
   $("o-paved").addEventListener("change", () => { A.paved = $("o-paved").checked; if (A.paved && A.kind === "gravel") A.kind = "quiet"; changed(); });
   $("o-laps").addEventListener("change", () => { A.laps = $("o-laps").checked; changed(); });
@@ -113,10 +121,10 @@
   }
   const uploads = new Map();   // the planner's own road preferences, given to the router once per visit
   function roads(style) {
-    const key = `${style}:${A.paved}`;
+    const paved = A.goal === "climb" ? A.top === "paved" : A.paved, key = `${style}:${paved}`;
     if (!uploads.has(key)) uploads.set(key, (async () => {
       for (const crossing of [true, false]) {   // a router with older map data doesn't know crossings: ask again without them
-        const r = await ask(`${ROUTER}/profile`, 20000, { method: "POST", body: E.profile({ style, paved: A.paved, crossing }) });
+        const r = await ask(`${ROUTER}/profile`, 20000, { method: "POST", body: E.profile({ style, paved, crossing }) });
         const j = JSON.parse(r.text);
         if (r.ok && !j.error && /^custom_\d+$/.test(j.profileid)) return j.profileid;
       }
@@ -146,6 +154,26 @@
         }
       }));
       if (out.length < list.length * 0.8) throw new Error("tiles");
+      return out;
+    },
+    /** The ground's height, as tiles of pixels: red, green and blue make a height in metres. */
+    async terrain(list) {
+      const out = [], left = list.slice();
+      await Promise.all(Array.from({ length: 6 }, async () => {
+        while (left.length) {
+          const [z, x, y] = left.pop();
+          for (let go = 0; go < 2; go++) try {
+            const r = await timed(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`, 20000);
+            if (!r.ok) break;
+            const b = await createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" }), cv = document.createElement("canvas"); cv.width = b.width; cv.height = b.height;
+            const g = /** @type {any} */ (cv.getContext("2d", { willReadFrequently: true })); g.drawImage(b, 0, 0);
+            const d = g.getImageData(0, 0, b.width, b.height).data, h = new Float32Array(b.width * b.height);
+            for (let i = 0; i < h.length; i++) h[i] = d[4 * i] * 256 + d[4 * i + 1] + d[4 * i + 2] / 256 - 32768;
+            out.push({ z, x, y, size: b.width, h }); b.close(); break;
+          } catch { /* once more, then without it */ }
+        }
+      }));
+      if (out.length < list.length * 0.8) throw new Error("terrain");
       return out;
     },
     far: m => dist(m),
@@ -183,19 +211,19 @@
     const me = ++run, d = days[A.day];
     busy = true; rides = []; on = 0; $("find").disabled = true; $("find").textContent = "Looking…"; msg("Looking down the back roads…"); paintRides(); drawRides();
     try {
-      const goal = A.goal === "distance" ? { kind: "distance", metres: A.dist * UNIT } : A.goal === "time" ? { kind: "time", secs: A.mins * 60 } : { kind: "workout", steps: d.steps, secs: d.secs, terrain: A.land };
-      const got = await E.plan({ start: from, goal, style: A.kind, paved: A.paved, laps: A.laps, you, avoid, through, wind: await wind(from), turn }, io,
+      const goal = A.goal === "climb" ? { kind: "climb", gain: km ? A.climb : A.climb * 0.3048, surface: A.top } : A.goal === "distance" ? { kind: "distance", metres: A.dist * UNIT } : A.goal === "time" ? { kind: "time", secs: A.mins * 60 } : { kind: "workout", steps: d.steps, secs: d.secs, terrain: A.land };
+      const got = await E.plan({ start: from, goal, style: A.kind, paved: A.goal === "climb" ? A.top === "paved" : A.paved, laps: A.laps, you, avoid, through, wind: await wind(from), turn }, io,
         (best, note) => { if (me !== run) return; const cur = rides[on] && rides[on].raw; rides = best; on = Math.max(0, best.findIndex(r => r.raw === cur)); msg(note); paintRides(); drawRides(); }, () => me !== run);
       if (me !== run) return;
       const flat = got.length && got[0].fit && A.land === "auto" && got[0].land === "road" && E.terrainFor(E.efforts(d.steps)) === "hill";
-      rides = got; on = 0; msg(flat ? "No hill near here is long enough for these efforts, so they're on the clearest road." : got.length ? "" : "Nothing the right size came back from here. Try another distance or start."); paintRides();
+      rides = got; on = 0; msg(flat ? "No hill near here is long enough for these efforts, so they're on the clearest road." : got.length ? "" : nothing()); paintRides();
       document.body.classList.toggle("found", got.length > 0);
       if (M.map) M.map.resize();
       drawRides(true);
       if (got.length && innerWidth < 860) $("rides").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
     } catch (e) {
       if (me !== run) return;
-      msg(!navigator.onLine ? "You're offline. Finding a route needs a signal; your saved routes are in ride mode." : /** @type {any} */ (e).message === "router" ? "The route service didn't answer. It's free and sometimes busy: try again in a minute." : "Nothing the right size came back from here. Try another distance or start.");
+      msg(!navigator.onLine ? "You're offline. Finding a route needs a signal; your saved routes are in ride mode." : /** @type {any} */ (e).message === "router" ? "The route service didn't answer. It's free and sometimes busy: try again in a minute." : nothing());
     } finally { if (me === run) { busy = false; $("find").disabled = false; $("find").textContent = rides.length ? "Show me others" : "Find my ride"; } }
   }
   for (const id of ["ask-form"]) $(id).addEventListener("click", () => { if (!busy) $("find").textContent = rides.length && JSON.stringify([A, start(), through, avoid]) === lastAsk ? "Show me others" : "Find my ride"; });
@@ -213,7 +241,9 @@
     add("Main-road crossings", !s.checked ? (s.crossings ? `${s.crossings} without a light (not double-checked)` : s.guessed ? "No busy one without a light (not double-checked)" : "Not checked") : !X ? "None" : s.crossings ? `${s.litCrossings} of ${X} at a light${bad ? `, none at ${bad}` : ""}` : X === 1 ? "1, at a light" : `All ${X} at a light`, s.crossings > 0);
     const some = (n, one) => `${n || "No"} ${one}${n === 1 ? "" : "s"}`;
     add("On the way (as mapped)", `${some(s.stops, "stop sign")}, ${some(s.lights, "light").toLowerCase()}`);
-    for (const l of r.laps) add(l.stretch ? "Clear stretch" : "The hill", l.stretch ? `${dist(l.len)}, ridden ${l.n} times` : `${dist(l.len)}, ${high(l.gain)} up${l.len ? ` (${pct(l.gain / l.len)})` : ""}, ${l.n} times`);
+    if (r.laps.length > 3) { const n = r.laps.map(l => l.n), lo = Math.min(...n), hi = Math.max(...n); add("The hills", `${r.laps.length}, ${lo === hi ? lo : `${lo} to ${hi}`} times each`); }
+    else if (A.goal === "climb" && !r.laps.length && s.repeat / T > 0.08) add("Road ridden twice", `${pct(s.repeat / T)} · no hill repeated on purpose`);
+    if (r.laps.length <= 3) for (const l of r.laps) add(l.stretch ? "Clear stretch" : "The hill", l.stretch ? `${dist(l.len)}, ridden ${l.n} times` : `${dist(l.len)}, ${high(l.gain)} up${l.len ? ` (${pct(l.gain / l.len)})` : ""}, ${l.n} times`);
     if (r.fit) r.fit.efforts.forEach((e, i) => add(`Effort ${i + 1} · ${Math.round(e.min * 10) / 10} min`, `Start at ${dist(e.from)}, ${hm(e.at)} · ${e.stops ? `${e.stops} stop${e.stops > 1 ? "s" : ""}` : "no stops"}${e.up > 0.5 ? " · uphill" : e.sight >= 0.8 ? " · clear view" : ""}`, e.stops > 0));
     return out;
   }
@@ -233,7 +263,7 @@
       const li = el("li", i === on ? "on" : ""), b = /** @type {any} */ (el("button", "pick")), s = r.sv, T = Math.max(1, s.total);
       b.type = "button"; b.setAttribute("aria-expanded", String(i === on));
       b.append(el("b", "", r.name), el("span", "nums", `${dist(r.route.total)} · ${high(r.route.gain)} up · ${hm(r.secs)}`),
-        el("span", "sub", [`${pct(s.quiet / T)} quiet`, s.dirt / T >= 0.05 ? `${pct(s.dirt / T)} dirt` : "", s.checked && s.crossings ? `${s.crossings} crossing${s.crossings > 1 ? "s" : ""} without a light` : "",
+        el("span", "sub", [`${pct(s.quiet / T)} quiet`, s.dirt / T >= 0.05 ? `${pct(s.dirt / T)} dirt` : "", A.goal === "climb" ? (r.laps.length ? "" : "no repeats") : "", s.checked && s.crossings ? `${s.crossings} crossing${s.crossings > 1 ? "s" : ""} without a light` : "",
           r.fit ? (r.fit.efforts.length && r.fit.clean === r.fit.efforts.length ? "every effort uninterrupted" : `${r.fit.clean} of ${r.fit.efforts.length + r.fit.missed} efforts uninterrupted`) : ""].filter(Boolean).join(" · ")));
       b.addEventListener("click", () => { on = i; paintRides(); drawRides(true); });
       li.append(b);
@@ -310,7 +340,7 @@
   }
   /** Every piece of dirt the search found in reach, under the rides: what there is, and what a ride leaves out. */
   function drawDirt() {
-    const l = (M.dirt && A.kind === "gravel" && M.dirt.lines) || [];
+    const l = (M.dirt && A.kind === "gravel" && A.goal !== "climb" && M.dirt.lines) || [];
     $("key-all").hidden = !l.length;
     if (M.ready) M.map.getSource("dirt").setData(fc(l.map(p => line(p))));
   }
@@ -326,6 +356,7 @@
     M.marks.forEach(m => m.remove()); M.marks = [];
     if (!r) return;
     for (const h of r.sv.halts) if (h.kind === "cross") M.marks.push(dot("cross", "!", h, `Crosses ${h.road || "a main road"} without a light`)); else if (h.over) M.marks.push(dot("light", "✓", h, `Crosses ${h.road || "a main road"} at a light`));
+    for (const l of r.laps) if (Number.isFinite(l.lat)) M.marks.push(dot("lap", `${l.n}×`, l, `A hill ridden ${l.n} times`));
     if (fit) M.map.fitBounds(r.route.bounds, { padding: 36, duration: 400 });
   }
   function crumb() {

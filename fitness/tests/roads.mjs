@@ -1,6 +1,8 @@
 // A small made-up county for the route planner's tests: a grid of roads every 800 m round a home, with main roads, dirt, hills
 // and a few traffic lights, and stand-ins for the three services over it. The router runs the planner's own BRouter profile
 // (a reader of the profile language, below), so what the tests see is the road preferences themselves at work.
+import { crc32, deflateSync } from "node:zlib";
+
 const LAT0 = 42.3, LON0 = -85.5, KY = 111195, KX = KY * Math.cos(LAT0 * Math.PI / 180), STEP = 800, N = 16;
 export const HOME = { lat: LAT0, lon: LON0 };
 export const at = (e, n) => ({ lat: +(LAT0 + n / KY).toFixed(6), lon: +(LON0 + e / KX).toFixed(6) });
@@ -59,6 +61,21 @@ export function mapLines() {
   for (const i of span) { const t = road(i), props = { class: t.highway === "unclassified" ? "minor" : t.highway, surface: t.surface === "gravel" ? "unpaved" : "paved" };
     for (const c of [span.map(j => at(i * STEP, j * STEP)), span.map(j => at(j * STEP, i * STEP))]) out.push({ props, coords: c.map(p => [p.lon, p.lat]) }); }
   return out;
+}
+
+/** The county's ground as terrain tiles, decoded: [{z, x, y, size, h}]. */
+export const terrain = (list, size = 64) => list.map(([z, x, y]) => {
+  const n = 2 ** z * size, h = new Float32Array(size * size);
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) h[j * size + i] = ground({ lon: (x * size + i + 0.5) / n * 360 - 180, lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * (y * size + j + 0.5) / n))) * 180 / Math.PI });
+  return { z, x, y, size, h };
+});
+/** One of them as the PNG the web serves: height = R·256 + G + B/256 − 32768. */
+export function terrainPng(z, x, y, size = 256) {
+  const [{ h }] = terrain([[z, x, y]], size), raw = Buffer.alloc(size * (size * 3 + 1));
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) { const v = Math.round((h[j * size + i] + 32768) * 256), o = j * (size * 3 + 1) + 1 + i * 3; raw[o] = v >> 16; raw[o + 1] = (v >> 8) & 255; raw[o + 2] = v & 255; }
+  const chunk = (t, d) => { const b = Buffer.concat([Buffer.from(t, "latin1"), d]), out = Buffer.alloc(d.length + 12); out.writeUInt32BE(d.length, 0); b.copy(out, 4); out.writeUInt32BE(crc32(b), d.length + 8); return out; }, head = Buffer.alloc(13);
+  head.writeUInt32BE(size, 0); head.writeUInt32BE(size, 4); head[8] = 8; head[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
 // ── the services ────────────────────────────────────────────────────────────────────────────────────────────

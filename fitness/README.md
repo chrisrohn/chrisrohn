@@ -554,7 +554,7 @@ Once connected, a sensor is remembered and reconnects by itself when it's back i
 **Where it lives: <https://chrisrohn.github.io/ride.html>**, inside the installed app (see
 [The app on your phone](#the-app-on-your-phone)). It's a data-free page: no zones, plan or history are in it, and it's
 `noindex`. Its Content-Security-Policy ([`site/csp.txt`](site/csp.txt)) lets only its own scripts and files run, and
-lets it talk only to GitHub's API, Open-Meteo, OpenFreeMap's tiles, BRouter and OpenStreetMap's Overpass API. HTTPS is what phones require for
+lets it talk only to GitHub's API, Open-Meteo, OpenFreeMap's tiles, BRouter, OpenStreetMap's Overpass API and the AWS Terrain Tiles. HTTPS is what phones require for
 Bluetooth and GPS.
 
 **Getting the week onto the phone:** open the dashboard, then **Body → Phone app**, and scan the QR
@@ -575,8 +575,8 @@ for Barry-Roubaix dim the screen or bring a small battery pack.
 **Find a ride** (the Ride tab, *Find a route for this* on Today and on each day of the week, or the app's shortcut) makes a
 loop from home on roads worth riding. Two choices and a button:
 
-- **How much:** the day's **workout**, a **time**, or a **distance**.
-- **What kind:** **Quiet**, **Most climb** or **Most dirt**. A workout with efforts asks where they go instead: *Best fit*,
+- **How much:** the day's **workout**, a **time**, a **distance**, or an amount of **climbing**.
+- **What kind:** **Quiet**, **Most climb** or **Most dirt**. (For climbing: *Any road*, *Paved* or *Dirt*.) A workout with efforts asks where they go instead: *Best fit*,
   *Hills* or *Clear road*.
 
 Three rides come back, the best one open: its line on the map by kind of road, the elevation, time, dirt, main-road
@@ -595,6 +595,12 @@ keeps it with your routes; **GPX** takes it anywhere. *Show me others* looks rou
   straight to the best, and fills the distance with **laps of the best hills** (up to
   three, a dozen times each at most) when that climbs more. Laps only go on roads
   that run both ways, away from main roads, never across one. *Options* turns laps off.
+- **So much climbing, in the fewest miles** (`hill-core.js`). Type the feet you want. It takes the road network round the
+  start from the map's tiles, lays the ground under it (AWS Terrain Tiles: every road's height each 25 m, bridges level),
+  and searches for the shortest ride whose climbs add up to it, counted the way ride mode counts them. You get the
+  shortest there is, which usually means one steep hill many times; one with more hills and fewer repeats; and one with no
+  hill repeated. With repeats turned off under *Options*, only the last kind. The hills to repeat are marked on the map
+  with how many times. *Paved* keeps to pavement; *Dirt* climbs on dirt where it can, so it may run a little longer.
 - **Most dirt** looks for the dirt first (`dirt-core.js`). It loads the map's own tiles round the start, builds the road
   network from them on the phone, and finds every unpaved road, limestone path, two-track and trail a bike may use, all
   drawn faintly on the map. Then it works out which pieces, in what order, make the ride with the most *different* dirt for
@@ -1122,7 +1128,7 @@ legs actually felt on the bike.
 | `raceday.py`, `racewx.py` | race day: the morning timeline from your wave's gun, pacing, bottles, the course's hills and clock, and the course forecast turned into kit, tire pressures, bike prep and riding for every weather case |
 | `course.py`, `courses/` | a race's course from the organizer's GPX: length, climbing (recorder-style and ride mode's), hills, thirds and finale, the profile, the wind along it, and the thinned line for ride mode |
 | `workouts.py` | structured steps (HR targets from threshold HR) for ride mode |
-| `site/` | the dashboard (`shell.js`: data, install, offline; `app.js`: the page), the route planner (`route-core.js`: the road profile, loops, laps, crossings, your speed, efforts on the road; `dirt-core.js`: the dirt in reach and the ride with the most of it; `route.js`: the page), what the pages share (`common.js`), ride mode (`ride-core.js`: routes, navigation, climbs, the sun, workout tailoring, FIT / GPX / TCX, smart-trainer protocols, offline routing from vector tiles, the battery forecast, the ride packed for the sync; `ride.js`: the screens, sensors and trainer, map, recording and sending), styles, SVG charts, `csp.txt`, `manifest.webmanifest`, `sw.js` (offline, map tiles, the share target) and `icons/` |
+| `site/` | the dashboard (`shell.js`: data, install, offline; `app.js`: the page), the route planner (`route-core.js`: the road profile, loops, laps, crossings, your speed, efforts on the road; `dirt-core.js`: the dirt in reach and the ride with the most of it; `hill-core.js`: the ground under the roads and the shortest ride with a given climb; `route.js`: the page), what the pages share (`common.js`), ride mode (`ride-core.js`: routes, navigation, climbs, the sun, workout tailoring, FIT / GPX / TCX, smart-trainer protocols, offline routing from vector tiles, the battery forecast, the ride packed for the sync; `ride.js`: the screens, sensors and trainer, map, recording and sending), styles, SVG charts, `csp.txt`, `manifest.webmanifest`, `sw.js` (offline, map tiles, the share target) and `icons/` |
 | `demo.py` | the synthetic athlete |
 | `fonts/` | Nimbus Sans L (URW, GPL v2): the source OTFs, the license, and `subset.sh`, which writes the app's `site/fonts/*.woff2` |
 
