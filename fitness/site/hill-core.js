@@ -195,7 +195,7 @@ self.HillCore = (() => {
           if (tour.length > 60 || q.l > 4e5) return false;
         }
         // whatever turned out not to be needed goes
-        for (let again = true; again;) { again = false; for (let k = 0; k < tour.length; k++) { const t = tour[k]; if (t.n) { t.n--; const q = sum(tour); if (q.u >= want) { again = true; continue; } t.n++; } else if (tour.length > 1) { const c = [...tour.slice(0, k), ...tour.slice(k + 1)], q = sum(c); if (q.u >= want && q.l < sum(tour).l) { tour.splice(k, 1); again = true; } } } }
+        for (let again = true; again;) { again = false; for (let k = 0; k < tour.length; k++) { const t = tour[k]; if (t.n) { t.n--; const q = sum(tour); if (q.u >= want) { again = true; continue; } t.n++; } else if (tour.length > 1) { const c = [...tour.slice(0, k), ...tour.slice(k + 1)], q = sum(c); if (q.u >= want && q.l < sum(tour).l) { tour.splice(k--, 1); again = true; } } } }
         return true;
       };
       const copy = t => t.map(q => ({ ...q })), size = t => t.reduce((a, { i, n }) => a + (shy[i] - 1) * (H[i].eff + n * (H[i].lap ? H[i].lap.eff : 0)), sum(t).l);
