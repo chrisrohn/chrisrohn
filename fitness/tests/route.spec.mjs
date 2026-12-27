@@ -12,8 +12,8 @@ test.describe.configure({ mode: "parallel" });   // the page spaces its requests
 
 const g = /** @type {any} */ (globalThis);
 g.self = g;
-for (const f of ["ride-core.js", "dirt-core.js", "route-core.js"]) (0, eval)(readFileSync(new URL(`../site/${f}`, import.meta.url), "utf8"));
-const E = g.RouteCore, C = g.RideCore, D = g.DirtCore;
+for (const f of ["ride-core.js", "dirt-core.js", "hill-core.js", "route-core.js"]) (0, eval)(readFileSync(new URL(`../site/${f}`, import.meta.url), "utf8"));
+const E = g.RouteCore, C = g.RideCore, D = g.DirtCore, HC = g.HillCore;
 
 const step = (min, zone, name) => ({ min, zone, name });
 const VO2 = [step(15, "z2", "Warm-up"), ...[1, 2, 3, 4, 5].flatMap(i => [step(3, "z5", `VO2 ${i}/5`), step(3, "z1", "Easy")]), step(10, "z1", "Cool-down")];
@@ -22,7 +22,7 @@ const you = E.rider({ ftp: 220, weight_kg: 75 });
 /** Plans on the county. @param {any} ask @param {any} [over] */
 async function plan(ask, over = {}) {
   const calls = { route: 0, osm: 0 };
-  const io = { route: async (p, n, s, walls) => { calls.route++; return W.route(p, n, E.profile({ style: s, paved: !!ask.paved }), walls); }, heights: async p => p.map(W.ground), crossings: async () => { calls.osm++; return W.osm(); }, tiles: async () => ONE(W.mapLines()), ...over };
+  const io = { route: async (p, n, s, walls) => { calls.route++; return W.route(p, n, E.profile({ style: s, paved: !!ask.paved }), walls); }, heights: async p => p.map(W.ground), crossings: async () => { calls.osm++; return W.osm(); }, tiles: async () => ONE(W.mapLines()), terrain: async l => W.terrain(l), ...over };
   return { rides: await E.plan({ start: W.HOME, you, ...ask }, io), calls };
 }
 /** Lines as one big decoded tile (zoom 8 holds the whole county). */
@@ -119,10 +119,49 @@ test.describe("the planner's engine", () => {
     expect(len(E.cutStubs([...road, ...stub, ...on]))).toBeCloseTo(6000, -2);
     expect(len(E.cutStubs([...road, ...block, ...on]))).toBeCloseTo(6000, -2);          // round the block and back
     expect(len(E.cutStubs([...road, ...stub, ...on], () => true))).toBeGreaterThan(6900);
+    expect(len(E.cutStubs([...road, ...stub, ...on], leg => len(leg) > 800))).toBeGreaterThan(6900);   // kept whole, not whittled down from its tip
     // a router that always turns into a dead end on the way: gone from a quiet ride, kept where you asked to go
     const side = W.at(0, -400), detour = async (q, n, s, walls) => { const j = W.route(q, n, E.profile({ style: s }), walls), c = j.features[0].geometry.coordinates; const k = c.findIndex((x, i) => i > 8 && Math.abs(x[0] - W.HOME.lon) < 1e-6); if (k < 0) return j; const [lon, lat, e] = c[k]; c.splice(k + 1, 0, [lon + 0.004, lat, e], [lon + 0.008, lat, e], [lon + 0.004, lat, e], [lon, lat, e]); return j; };
     expect(side).toBeTruthy();
     for (const r of (await plan({ goal: km(30) }, { route: detour })).rides) expect(len(E.cutStubs(r.raw.points))).toBeCloseTo(len(r.raw.points), 0);
+  });
+
+  test("so much climbing in the fewest miles: repeats when they're shorter, and a loop with none", async () => {
+    const { rides, calls } = await plan({ goal: { kind: "climb", gain: 300, surface: "any" } });
+    expect(rides.length).toBeGreaterThan(1);
+    for (const r of rides) { expect(r.route.gain).toBeGreaterThan(285); expect(r.route.gain).toBeLessThan(345); }
+    expect(rides.map(r => r.route.total)).toEqual(rides.map(r => r.route.total).sort((a, b) => a - b));       // shortest first
+    expect(rides[0].laps.length).toBeGreaterThan(0);
+    expect(rides[0].route.total).toBeLessThan(28000);                                                       // "Most climb" takes 40 km for 380 m
+    expect(calls.route).toBeLessThan(14);
+    const once = (await plan({ laps: false, goal: { kind: "climb", gain: 120, surface: "any" } })).rides;
+    expect(once.length).toBeGreaterThan(0);
+    for (const r of once) { expect(r.laps).toEqual([]); expect(r.route.gain).toBeGreaterThan(100); }
+    const more = (await plan({ goal: { kind: "climb", gain: 600, surface: "any" } })).rides[0];
+    expect(more.route.total).toBeGreaterThan(rides[0].route.total); expect(more.route.gain).toBeGreaterThan(575);
+  });
+
+  test("climbing on pavement, or on dirt", async () => {
+    const share = r => r.sv.dirt / r.sv.total, paved = (await plan({ paved: true, goal: { kind: "climb", gain: 300, surface: "paved" } })).rides[0], dirt = (await plan({ goal: { kind: "climb", gain: 300, surface: "dirt" } })).rides[0];
+    expect(share(paved)).toBeLessThan(0.02);
+    expect(share(dirt)).toBeGreaterThan(0.5);
+    for (const r of [paved, dirt]) expect(r.route.gain).toBeGreaterThan(285);
+  });
+
+  test("the ground under a road: heights between its points, crests cut, a bridge level, a hill's best part", () => {
+    const flat = HC.sampler([{ z: 1, x: 0, y: 0, size: 4, h: Float32Array.from({ length: 16 }, (_, i) => i % 4) }]);
+    expect(flat({ lon: -180 + 180 * 1 / 4, lat: 40 })).toBeCloseTo(0.5, 5);                                      // halfway between two pixels
+    expect(HC.gainOf([0, 2, 0, 2, 10, 4, 9])).toBe(15);
+    // a straight 4 km road with one point at each end, over a 60 m hill at 1 km; a square to be part of; and a gully under a bridge
+    const way = (props, ...pts) => ({ props, coords: pts.map(([e, n]) => { const p = W.at(e, n); return [p.lon, p.lat]; }) }), road = { class: "minor", surface: "paved" }, east = p => (p.lon - W.HOME.lon) * 82240, north = p => (p.lat - W.HOME.lat) * 111195;
+    const ground = p => { const e = east(p), n = north(p); return (Math.abs(n) < 200 ? Math.max(0, 60 - Math.abs(e - 1000) * 0.08) : 0) - (Math.abs(n - 1000) < 50 && Math.abs(e - 2000) < 60 ? 30 : 0); };
+    const net = D.reachable(D.network(ONE([way(road, [0, 0], [4000, 0]), way(road, [4000, 0], [4000, 1000]), way(road, [4000, 1000], [2080, 1000]), way({ ...road, brunnel: "bridge" }, [2080, 1000], [1920, 1000]), way(road, [1920, 1000], [0, 1000]), way(road, [0, 1000], [0, 0]), way(road, [3000, 0], [3000, -600])]), W.HOME), 9000);
+    const g = HC.terrain(net, ground, () => 1), top = g.E.filter(e => Math.max(e.up, e.down) > 40);
+    expect(top).toHaveLength(2);                                                    // up one side, down the other: cut at the crest
+    expect(g.E.every(e => e.pts.every(p => north(g.ll(p)) > -100))).toBe(true);     // the flat dead end came off
+    expect(Math.max(...g.E.filter(e => e.pts.some(p => north(g.ll(p)) > 900)).map(e => e.up))).toBeLessThan(3);   // the bridge stays level over its gully
+    const [h] = HC.hills(g).sort((a, b) => b.up - a.up);
+    expect(h.up).toBeGreaterThan(48); expect(h.lap.up / h.lap.len).toBeGreaterThan(0.06);
   });
 
   test("a dirt ride still comes when the router's down or the map is: from the map's own roads, or as an ordinary loop", async () => {
@@ -215,7 +254,7 @@ const LINES = W.mapLines();
 const H = { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" };
 /** The services, over the county. `old`: a router whose map data doesn't know crossings. @param {import("@playwright/test").Page} page */
 async function world(page, { old = false, down = false, refuse = 0 } = {}) {
-  const calls = { profiles: [], routes: [], osm: 0, tiles: 0 }, profiles = new Map(), ctx = page.context(), json = o => ({ status: 200, headers: H, body: JSON.stringify(o) });
+  const calls = { profiles: [], routes: [], osm: 0, tiles: 0, ground: 0 }, profiles = new Map(), ctx = page.context(), json = o => ({ status: 200, headers: H, body: JSON.stringify(o) });
   const points = s => s.split("|").map(x => { const [lon, lat, r] = x.split(",").map(Number); return { lon, lat, r }; });
   await ctx.route("https://brouter.de/**", r => {
     const u = new URL(r.request().url());
@@ -236,6 +275,7 @@ async function world(page, { old = false, down = false, refuse = 0 } = {}) {
     const lo = (u.searchParams.get("longitude") || "").split(",").map(Number);
     return r.fulfill(json({ elevation: (u.searchParams.get("latitude") || "").split(",").map((la, i) => W.ground({ lat: +la, lon: lo[i] })) }));
   });
+  await ctx.route("https://s3.amazonaws.com/elevation-tiles-prod/**", r => { calls.ground++; const [z, x, y] = r.request().url().match(/(\d+)\/(\d+)\/(\d+)\.png/).slice(1).map(Number); return r.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "image/png" }, body: W.terrainPng(z, x, y) }); });
   await ctx.route("https://overpass-api.de/**", r => { calls.osm++; return r.fulfill(json(W.osm())); });
   await ctx.route("https://tiles.openfreemap.org/planet", r => r.fulfill(json({ tiles: ["https://tiles.openfreemap.org/planet/test/{z}/{x}/{y}.pbf"] })));
   await ctx.route("https://tiles.openfreemap.org/planet/test/**", r => {
@@ -283,6 +323,35 @@ test.describe("the planner's page", () => {
     await page.getByRole("button", { name: "Ride it" }).click();
     await page.waitForURL("**/ride.html?page=map");
     await expect.poll(() => page.evaluate(() => /** @type {any} */ (window).__ride?.NAV.route?.name)).toMatch(/^Dirt loop .* mi$/);
+    expect(problems).toEqual([]);
+  });
+
+  test("type the climbing you want: the shortest ways to get it, kept for next time", async ({ page }) => {
+    const problems = watch(page), calls = await world(page);
+    await setUp(page, { ...CFG, days: [] });
+    await page.goto("/route.html");
+    await page.getByRole("button", { name: "Climb", exact: true }).click();
+    const box = page.getByLabel("How much climbing");
+    await expect(box).toHaveValue("1000");
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await expect(box).toHaveValue("1250");
+    await box.fill("50"); await box.blur();
+    await expect(box).toHaveValue("100");                                          // held to what makes sense
+    await box.fill("900");
+    await page.getByRole("button", { name: "Paved" }).click();
+    expect(await axe(page)).toEqual([]);
+    await box.press("Enter");
+    await found(page);
+    const on = page.locator("#rides > li.on");
+    await expect(on).toContainText(/9\d\d ft up/);
+    await expect(on).toContainText(/the hill|hills/);
+    await expect(on.locator(".facts")).toContainText("None mapped");              // no dirt
+    expect(calls.ground).toBeGreaterThan(8);
+    expect(calls.profiles[0]).toContain("climb, paved");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.reload();
+    await expect(box).toHaveValue("900");
+    await expect(page.getByRole("button", { name: "Paved" })).toHaveAttribute("aria-pressed", "true");
     expect(problems).toEqual([]);
   });
 

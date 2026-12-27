@@ -121,7 +121,7 @@ assign blocked = or highway=motorway|motorway_link or highway=proposed|construct
 assign costfactor = if blocked then 10000 else min 9999 add ${climb ? "( multiply liked 1.7 )" : "liked"} add onewaypenalty accesspenalty
 ${climb ? `assign uphillcostfactor = max 1 ( if ( greater costfactor 9 ) then costfactor else ( multiply liked 0.8 ) )
 assign downhillcostfactor = max 1 ( if ( greater costfactor 9 ) then costfactor else liked )
-` : ""}assign dummyUsage = or estimated_forest_class= tunnel=
+` : ""}assign dummyUsage = or estimated_forest_class= or tunnel= bridge=
 
 ---context:node
 assign defaultaccess = if access= then true else not access=private|no
@@ -185,7 +185,9 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
           const len = cum[j] - cum[i], seen = new Set();
           let back = 0;
           for (let k = i + 1; k <= j; k++) { const a = spot(pts[k - 1]), b = spot(pts[k]), key = a < b ? `${a}|${b}` : `${b}|${a}`; if (seen.has(key)) back += 2 * (cum[k] - cum[k - 1]); else seen.add(key); }
-          if ((back / Math.max(1, len) > 0.5 || len < 1000) && !(keep && keep(pts.slice(i, j + 1)))) { cut = [i, j]; break; }
+          if (back / Math.max(1, len) <= 0.5 && len >= 1000) continue;
+          if (keep && keep(pts.slice(i, j + 1))) i = j - 1; else cut = [i, j];   // one worth it is kept whole, to its tip
+          break;
         }
       }
       if (!cut) return pts;
@@ -194,10 +196,11 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     }
     return pts;
   }
-  /** An out-and-back worth its turn on a climbing ride: it goes up a hill, 15 m+ at 2.5 %+. */
-  const worthClimbing = leg => {
-    const cum = cumOf(leg), top = leg.reduce((b, p, i) => ((p.ele ?? 0) > (leg[b].ele ?? 0) ? i : b), 0);
-    return leg.slice(0, top).some((p, i) => { const up = (leg[top].ele ?? 0) - (p.ele ?? 0); return up >= 15 && up / Math.max(1, cum[top] - cum[i]) >= 0.025; });
+  /** An out-and-back worth its turn on a climbing ride: there's a hill in it, going out or coming back, of `least` metres at 2.5 %+. */
+  const worthClimbing = (leg, least = 15) => {
+    const cum = cumOf(leg);
+    for (let j = 1; j < leg.length; j++) for (let i = j - 1; i >= 0; i--) { const up = (leg[j].ele ?? 0) - (leg[i].ele ?? 0); if (up >= least && up >= 0.025 * (cum[j] - cum[i])) return true; }
+    return false;
   };
 
   // ── what each road is ─────────────────────────────────────────────────────────────────────────────────────
@@ -572,12 +575,14 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
   function judge(raw, req, osm = null, laps = []) {
     const route = C.analyze({ name: "", points: raw.points, marks: [] }), sv = survey(raw, route, osm), co = course(raw, route), you = req.you;
     const fit = req.items ? place(co, you, sv.halts, req.items, req.terrain) : null;
-    const secs = fit ? fit.secs : rideTime(co, you, sv.halts), size = req.metres ? route.total : secs, want = req.metres || req.secs, km = Math.max(1, route.total / 1000), off = Math.abs(size / want - 1);
+    const secs = fit ? fit.secs : rideTime(co, you, sv.halts), size = req.gain ? route.gain : req.metres ? route.total : secs, want = req.gain || req.metres || req.secs, km = Math.max(1, route.total / 1000), off = Math.abs(size / want - 1);
     const again = laps.reduce((a, l) => a + (l.n - 1) * 2 * l.len, 0), T = Math.max(1, sv.total);
     let score = 3.2 * sv.traffic + 7 * sv.major / T + clamp((sv.longestMajor - 400) / 400, 0, 4) * 0.7
       + sv.halts.reduce((a, h) => a + (h.kind === "cross" ? (h.cls === "secondary" ? 0.2 : 0.55) : 0), 0) * Math.min(1, 40 / km)
       + (sv.stops * 0.03 + sv.lights * 0.03) * Math.min(1, 40 / km) + Math.max(0, sv.repeat - again) / T * 1.8 + Math.max(0, off - 0.03) * 6 - 0.5 * sv.bike / T + (req.style === "gravel" ? 0 : sv.rough / T * 1.5);
-    if (req.style === "climb") score -= clamp(route.gain / km, 0, 40) * 0.3;
+    // so much climbing in the fewest miles: the miles are the score, and what's unpleasant adds a few
+    if (req.gain) score = (T + 3 * sv.major + (req.surface === "dirt" ? 0.7 * (T - sv.dirt) : req.surface === "paved" ? 3 * sv.dirt : 0)) / 1000 + 0.3 * sv.crossings + 0.03 * sv.stops + 40 * Math.max(0, 0.97 - size / want) + 8 * Math.max(0, size / want - 1.06);
+    else if (req.style === "climb") score -= clamp(route.gain / km, 0, 40) * 0.3;
     if (req.style === "gravel") score -= 10 * sv.fresh / T;   // different dirt: the same road back again counts once
     if (req.paved) score += 4 * sv.dirt / T;
     if (fit) score += 1.7 * fit.cost;
@@ -587,9 +592,12 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
   /** A name you'd say: "Quiet loop northwest", "6 × the hill to the east". */
   function title(r, req) {
     const way = NAMES[Math.round(midOf(req.start, r.raw.points) / 45) % 8], top = r.laps.reduce((a, l) => (!a || l.n > a.n ? l : a), null);
+    if (r.laps.length > 1) return `${r.laps.length} hills ${way}, repeated`;
     if (top && top.n > 1) return top.stretch ? `${top.n} × the clear stretch ${way}` : `${top.n} × the hill ${way}`;
-    return `${req.items ? "Workout loop" : req.style === "climb" ? "Climbing loop" : req.style === "gravel" ? "Dirt loop" : "Quiet loop"} ${way}`;
+    return `${req.gain ? "Climbing loop" : req.items ? "Workout loop" : req.style === "climb" ? "Climbing loop" : req.style === "gravel" ? "Dirt loop" : "Quiet loop"} ${way}`;
   }
+  /** @type {any} the last climbing country looked at */
+  let hillMemo = [];
   /** @type {any} the last network looked at: "show me others" and a new distance from the same place start from it */
   let memo = null;
   /** Runs jobs a few at a time (a free public router: never more than two of ours at once). */
@@ -598,17 +606,17 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
   /** Finds the ride. A dirt ride also takes io.tiles(list) → decoded map tiles, and tells io.dirt(all) what it found. The goal is a distance, a time or a workout; the start is a point; `io` reaches the world:
    *    io.route(points, nogos, style, walls) → BRouter's GeoJSON;  io.heights(points) → metres;  io.crossings(query) → Overpass's JSON
    *  (the last two may fail: the planner carries on without them). `show(rides, note)` gets the best so far as they come in.
-   *  @param {{start: any, goal: {kind: "distance"|"time"|"workout", metres?: number, secs?: number, steps?: any[], terrain?: string}, style?: string, paved?: boolean, laps?: boolean, you: any, avoid?: any[], through?: any[], wind?: number|null, turn?: number}} ask */
+   *  @param {{start: any, goal: {kind: "distance"|"time"|"workout"|"climb", gain?: number, surface?: string, metres?: number, secs?: number, steps?: any[], terrain?: string}, style?: string, paved?: boolean, laps?: boolean, you: any, avoid?: any[], through?: any[], wind?: number|null, turn?: number}} ask */
   async function plan(ask, io, show = () => {}, stopped = () => false) {
-    const { start, goal, you } = ask, style = ask.style || "quiet", through = ask.through || [], avoid = (ask.avoid || []).map(p => ({ r: 60, ...p })), turn = ask.turn || 0, laps = ask.laps !== false;
+    const { start, goal, you } = ask, gain = goal.kind === "climb" ? goal.gain : 0, surface = gain ? goal.surface || "any" : "", style = gain ? "climb" : ask.style || "quiet", through = ask.through || [], avoid = (ask.avoid || []).map(p => ({ r: 60, ...p })), turn = ask.turn || 0, laps = ask.laps !== false;
     const items = goal.kind === "workout" ? efforts(goal.steps) : null, hard = !!items && items.some(i => i.hard), terrain = hard ? (goal.terrain && goal.terrain !== "auto" ? goal.terrain : terrainFor(items)) : "any";
-    const secs = goal.kind === "distance" ? 0 : goal.kind === "time" ? goal.secs : goal.secs || items.reduce((a, i) => a + i.min * 60, 0);
-    const req = { start, you, style: hard ? (terrain === "hill" ? "climb" : style === "gravel" ? "gravel" : "quiet") : style, paved: !!ask.paved, items: hard ? items : null, terrain, metres: goal.kind === "distance" ? goal.metres : 0, secs, wind: ask.wind ?? null };
-    const roads = hard && terrain === "road" && req.style !== "gravel" ? "open" : req.style, hilly = req.style === "climb";
+    const secs = goal.kind === "distance" || gain ? 0 : goal.kind === "time" ? goal.secs : goal.secs || items.reduce((a, i) => a + i.min * 60, 0);
+    const req = { start, you, style: hard ? (terrain === "hill" ? "climb" : style === "gravel" ? "gravel" : "quiet") : style, paved: gain ? surface === "paved" : !!ask.paved, gain, surface, items: hard ? items : null, terrain, metres: goal.kind === "distance" ? goal.metres : 0, secs, wind: ask.wind ?? null };
+    const roads = gain ? (surface === "dirt" ? "gravel" : "climb") : hard && terrain === "road" && req.style !== "gravel" ? "open" : req.style, hilly = req.style === "climb";
     const x = items ? items.reduce((a, i) => a + i.x * i.min, 0) / Math.max(1, items.reduce((a, i) => a + i.min, 0)) : IF.z2;
-    const flat = C.speedFor(you.ftp * x, 0, surf(you.mass, style === "gravel")) * (hilly ? 0.8 : 0.88), D = req.metres || secs * flat;
-    const measure = raw => { const r = C.analyze({ name: "", points: raw.points, marks: [] }); return req.metres ? r.total : rideTime(course(raw, r), you, [], x); };
-    const want = req.metres || secs, found = [], failed = [];
+    const flat = C.speedFor(you.ftp * x, 0, surf(you.mass, style === "gravel")) * (hilly ? 0.8 : 0.88), D = gain ? gain / 14 * 1000 * (laps ? 0.6 : 1) : req.metres || secs * flat;
+    const measure = raw => { const r = C.analyze({ name: "", points: raw.points, marks: [] }); return gain ? r.gain : req.metres ? r.total : rideTime(course(raw, r), you, [], x); };
+    const want = gain || req.metres || secs, found = [], failed = [];
     /** @type {any[]} */
     let high = null;
     if (hilly && io.heights) {   // where the hills are: the ground round the start, 200 points of it, then closer round the three highest
@@ -626,19 +634,20 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     const dress = (got, line, dirtAt = null) => {
       const raw = { ...got, line, ...(dirtAt ? { dirtAt } : {}) }, asked = leg => through.some(q => leg.some(p => hav(p, q) < 80));
       const dirty = leg => { const cum = cumOf(leg); if (cum[leg.length - 1] < 700) return false; let d = 0; for (let i = 1; i < leg.length; i++) if (dirtOf({ ...raw, points: leg }, i)[0]) d += cum[i] - cum[i - 1]; return d >= 0.6 * cum[leg.length - 1]; };
-      raw.points = cutStubs(got.points, leg => asked(leg) || (hilly && worthClimbing(leg)) || (req.style === "gravel" && dirty(leg)));
+      raw.points = cutStubs(got.points, leg => asked(leg) || (hilly && worthClimbing(leg, gain ? 8 : 15)) || (req.style === "gravel" && dirty(leg)));
       return raw;
     };
     const publish = note => { if (stopped()) return; show(best(), note); };
+    const climbs = r => Math.max(1, ...r.laps.map(l => l.n));
     /** The three best that aren't the same ride twice. */
     const best = () => {
       // "most climb" means against what this country has: the hilliest ride found sets the scale, however low the hills are
-      const steep = r => r.route.gain / r.route.total, most = Math.max(1e-6, ...found.map(steep)), rank = r => r.score - (hilly && !req.items ? 4 * steep(r) / most : 0);
+      const steep = r => r.route.gain / r.route.total, most = Math.max(1e-6, ...found.map(steep)), rank = r => r.score - (hilly && !req.items && !gain ? 4 * steep(r) / most : 0);
       const out = [];
-      for (const r of [...found].sort((a, b) => rank(a) - rank(b))) if (out.length < 3 && out.every(o => alike(o.raw, r.raw) < 0.7)) out.push(r);
+      for (const r of [...found].sort((a, b) => rank(a) - rank(b))) if (out.length < 3 && out.every(o => (gain && climbs(o) >= 1.6 * climbs(r) || gain && climbs(r) >= 1.6 * climbs(o)) || alike(o.raw, r.raw) < 0.7)) out.push(r);
       return out.map(r => ({ ...r, name: title(r, req) }));
     };
-    const near = r => r.off <= (r.fit ? 0.25 : 0.35), keep = r => { if (near(r)) found.push(r); };
+    const near = r => r.off <= (gain ? 0.2 : r.fit ? 0.25 : 0.35), keep = r => { if (near(r)) found.push(r); };
 
     /** The same loop with its best hill (or clear stretch) ridden again and again, when that serves what was asked. */
     const lapped = raw => {
@@ -674,6 +683,94 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
         publish("Looking for more…");
         return;
       }
+    };
+    /** A ride with the ground's own height under it every 40 m, not only at the map's points: a straight road can go over a hill
+     *  between two of them. A bridge keeps its deck level. */
+    const lift = (raw, ground) => {
+      const pts = [];
+      for (const [i, p] of raw.points.entries()) {
+        const q = raw.points[i - 1], n = q ? Math.ceil(hav(q, p) / 40) : 1, deck = q && /^(yes|viaduct|true)$/.test(String((raw.ways[p.w] || {}).bridge || ""));
+        for (let k = 1; k < n; k++) pts.push({ lat: q.lat + (p.lat - q.lat) * k / n, lon: q.lon + (p.lon - q.lon) * k / n, w: p.w, n: null, ele: deck ? null : ground({ lat: q.lat + (p.lat - q.lat) * k / n, lon: q.lon + (p.lon - q.lon) * k / n }) });
+        const next = raw.points[i + 1], over = deck && next && /^(yes|viaduct|true)$/.test(String((raw.ways[next.w] || {}).bridge || "")), h = over ? null : ground(p);
+        pts.push({ ...p, ele: h == null || Number.isFinite(h) ? h : p.ele });
+      }
+      return { ...raw, points: pts, lifted: true };
+    };
+    /** So much climbing in the fewest miles (hill-core.js): with hills repeated, and as a loop that repeats none. */
+    const climbRides = async () => {
+      const DC = /** @type {any} */ (self).DirtCore, HC = /** @type {any} */ (self).HillCore;
+      if (!io.tiles || !io.terrain) return false;
+      // what a metre of each road counts for: a busy one is longer than it looks, and so is the wrong surface
+      const weigh = e => { const busy = e.cost >= 9 ? 8 : e.cost >= 5 ? 4 : e.cost === 2.4 ? 1.8 : e.cost === 1.5 ? 1.3 : e.cost === 1.45 ? 1.15 : 1; return surface === "paved" ? (e.dirt ? 6 : busy) : surface === "dirt" ? (e.dirt ? 1 : 1.7 * busy) : e.dirt && e.cost === 0.75 ? 1.3 : busy; };
+      const most = clamp(gain / 7 * 1000, 25000, 200000);
+      /** The hills within `spread` metres, measured, and a solver for them. @returns {Promise<any>} */
+      const land = async spread => {
+        const key = JSON.stringify([start, Math.round(spread / 1500), avoid]);
+        let m = hillMemo.find(x => x.key === key);
+        if (!m) {
+          publish(`Measuring every hill within ${io.far ? io.far(spread) : `${Math.round(spread / 1000)} km`}…`);
+          const [parts, ground] = await Promise.all([io.tiles(DC.tiles(start, spread)), io.terrain(HC.tiles(start, spread))]);
+          const net = DC.reachable(DC.network(parts, start, avoid), spread);
+          m = { key, net, ground: HC.sampler(ground), by: {}, at: net ? DC.finder(net) : null };
+          hillMemo = [m, ...hillMemo].slice(0, 2);
+        }
+        if (!m.net || stopped()) return null;
+        publish("Finding the shortest way to climb it…");
+        if (!m.by[surface] || m.by[surface].most < most) m.by[surface] = { most, solver: await HC.solver(HC.terrain(m.net, m.ground, weigh), most) };
+        return m;
+      };
+      try {
+        const spread = clamp(gain / 12 * 1000 * 0.36, 6000, 14000);
+        let here = await land(spread);
+        if (!here) return false;
+        /** One planned ride, routed: its hills found again on the router's line, and climbed as often as it takes. */
+        const make = (r, room) => base => {
+          let raw = base.lifted ? base : lift(base, here.ground);
+          const cum = cumOf(raw.points), nearest = (p, from) => { let b = -1; for (let i = from; i < raw.points.length; i++) if (hav(raw.points[i], p) < 30 && (b < 0 || hav(raw.points[i], p) < hav(raw.points[b], p))) b = i; else if (b >= 0 && cum[i] - cum[b] > 200) break; return b; };
+          const spots = r.laps.map(l => { const a = nearest(l.a, 0), b = a < 0 ? -1 : nearest(l.b, a + 1); return b > a && a >= 0 ? { from: cum[a], to: cum[b], n: l.n, max: l.n + room, len: cum[b] - cum[a], up: (raw.points[b].ele ?? 0) - (raw.points[a].ele ?? 0), lat: l.a.lat, lon: l.a.lon } : null; }).filter(l => l && l.up > 4 && l.len < 4000);
+          const size = ls => { let out = raw; for (const l of [...ls].sort((a, b) => b.from - a.from)) if (l.n > 0) out = withLaps(out, l.from, l.to, l.n); return { out, up: C.analyze({ name: "", points: out.points, marks: [] }).gain }; };
+          let now = size(spots);
+          for (let k = 0; k < 12 && spots.length; k++) {   // one more, or one less, until it's just there
+            const best = [...spots].sort((a, b) => b.up / b.len - a.up / a.len), short = gain - now.up, l = short > 0 ? best.find(q => q.n < q.max) : best.filter(q => q.n > 0).pop();
+            if (!l) break;
+            const step = short > 0 ? Math.max(1, Math.round(short / l.up)) : -Math.max(1, Math.min(l.n, Math.floor(-short / l.up)));
+            if (short <= 0 && -short < l.up) break;
+            l.n = clamp(l.n + step, 0, l.max); const next = size(spots);
+            now = next;
+          }
+          raw = { ...now.out, line: base.line, remake: make(r, room) };
+          return judge(raw, req, null, spots.filter(l => l.n > 0).map(l => ({ n: l.n + 1, len: l.len, gain: l.up, lat: l.lat, lon: l.lon })));
+        };
+        const run = async (again, n, aim, cap = 60) => {
+          const rides = await here.by[surface].solver.rides(aim, { laps: again, n, most: cap, seed: 1 + turn * 5 });
+          const out = [];
+          await pool(rides.map(r => async () => {
+            if (stopped()) return;
+            const via = r.via.slice();
+            for (const q of through) { const l = [start, ...via, start]; let at = 0, add = Infinity; for (let i = 0; i + 1 < l.length; i++) { const d = hav(l[i], q) + hav(q, l[i + 1]) - hav(l[i], l[i + 1]); if (d < add) { add = d; at = i; } } via.splice(at, 0, q); }
+            const line = [start, ...via, start];
+            let base;
+            try { base = dress(lift(parse(await io.route(line, avoid, roads)), here.ground), line, here.at); } catch (e) { failed.push(e); if (through.length) return; base = dress(lift(await onMap(r), here.ground), null, here.at); }
+            const got = make(r, cap < 60 ? 2 : 8)(base); out.push(got); keep(got); publish("Finding the shortest way to climb it…");
+          }));
+          return out;
+        };
+        // the shortest there is, however often it goes up one hill; one with more hills and fewer repeats;
+        if (laps) { const [r] = await run(true, 1, gain); if (!r || r.laps.some(l => l.n > 6)) await run(true, 1, gain, 4); }
+        // and one with no hill twice: planned again if the road climbs less than the map had it
+        let aim = gain;
+        for (let go = 0, wide = false; go < 4 && !stopped(); go++) {
+          const got = await run(false, go ? 1 : 2, aim), top = got.sort((a, b) => b.route.gain - a.route.gain)[0];
+          if (got.some(r => r.off < 0.05)) break;
+          if (top) { aim *= clamp(gain / top.route.gain, 0.8, 1.3); continue; }
+          if (wide) break;   // not enough different hills near by: look further out, once
+          wide = true;
+          const further = await land(Math.min(20000, spread * 1.7));
+          if (!further) break;
+          here = further;
+        }
+        return found.length > 0;
+      } catch (e) { if (io.debug) io.debug(e); return false; }
     };
     /** A dirt ride as the map's network has it, with the ground's height at 200 points along it. */
     const onMap = async r => {
@@ -727,7 +824,9 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     };
     // the first one alone: it learns how far the roads here stretch a loop, so the rest come out the right size at once
     const short = laps && (hilly || req.items) ? 0.6 : 1;
-    const planned = req.style === "gravel" && !req.items && !req.paved && io.tiles ? await dirtRides() : false;
+    let planned = req.style === "gravel" && !req.items && !req.paved && io.tiles ? await dirtRides() : false;
+    if (stopped()) return [];
+    if (!planned && gain) planned = await climbRides();
     if (stopped()) return [];
     if (!planned) await attempt(dirs[0], 1);
     if (!found.length && failed.some(e => e && e.down)) throw new Error("router");   // it isn't answering at all: say so now
@@ -747,7 +846,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     }
     if (!planned) await pool([...(tour ? [() => attempt(0, 1, null, tour)] : []), ...hills.map(h => () => attempt(0, 1, h)), ...dirs.slice(1, 6 - hills.length - (tour ? 1 : 0)).map((d, i) => () => (stopped() ? Promise.resolve() : attempt(d, i % 2 ? 1 : short)))]);
     // the best hill any of those roads went over is worth a trip of its own, if it hasn't had one
-    if (hilly && laps && !stopped()) {
+    if (hilly && laps && !planned && !stopped()) {
       const seen = found.flatMap(r => r.route.climbs.filter(c => c.gain >= 15 && canLap(r.raw, c.start, c.end, r.sv.halts)).map(c => ({ ...C.pointAt(r.route, c.end), worth: c.gain * Math.min(0.1, c.grade) }))).sort((a, b) => b.worth - a.worth);
       const more = seen.find(p => hav(start, p) < D * 0.35 && hills.every(o => hav(o, p) > 1200));
       if (more) await attempt(0, 1, more);
@@ -777,7 +876,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
         if (!shut.length || stopped()) return;
         try {
           const got = parse(await io.route(r.raw.line, avoid, roads, shut)), raw = dress(got, r.raw.line, r.raw.dirtAt);
-          const n = r.laps.length ? lapped(raw) : judge(raw, req);
+          const n = r.raw.remake ? r.raw.remake(raw) : r.laps.length ? lapped(raw) : judge(raw, req);
           if (n && n.off <= Math.max(0.15, r.off)) redo.push({ n, r });
         } catch { /* no way round: the crossing stays, and it's marked */ }
       }));

@@ -45,7 +45,7 @@
     <section class="fpanel" aria-label="What you want">
       <form id="ask-form">
         <div class="seg wide" role="group" aria-label="Plan by">
-          <button type="button" class="chip" data-goal="workout" aria-pressed="false">Workout</button><button type="button" class="chip" data-goal="time" aria-pressed="false">Time</button><button type="button" class="chip" data-goal="distance" aria-pressed="false">Distance</button>
+          <button type="button" class="chip" data-goal="workout" aria-pressed="false">Workout</button><button type="button" class="chip" data-goal="time" aria-pressed="false">Time</button><button type="button" class="chip" data-goal="distance" aria-pressed="false">Distance</button><button type="button" class="chip" data-goal="climb" aria-pressed="false">Climb</button>
         </div>
         <div id="by-workout" hidden>
           <label for="day" class="sr">Workout</label>
@@ -55,10 +55,14 @@
         <div id="by-amount" class="stepper">
           <button type="button" class="chip" id="less" aria-label="Less">−</button>
           <output id="amount" aria-live="polite"></output>
+          <label id="typed" class="typed" hidden><span class="sr" id="typed-what">How much climbing</span><input id="amount-in" type="number" inputmode="numeric" min="1"><small id="amount-unit"></small></label>
           <button type="button" class="chip" id="more" aria-label="More">+</button>
         </div>
         <div class="seg wide" role="group" aria-label="Kind of ride" id="kinds">
           <button type="button" class="chip" data-kind="quiet" aria-pressed="false">Quiet</button><button type="button" class="chip" data-kind="climb" aria-pressed="false">Most climb</button><button type="button" class="chip" data-kind="gravel" aria-pressed="false">Most dirt</button>
+        </div>
+        <div class="seg wide" role="group" aria-label="Surface" id="tops" hidden>
+          <button type="button" class="chip" data-top="any" aria-pressed="false">Any road</button><button type="button" class="chip" data-top="paved" aria-pressed="false">Paved</button><button type="button" class="chip" data-top="dirt" aria-pressed="false">Dirt</button>
         </div>
         <div class="seg wide" role="group" aria-label="Where the efforts go" id="lands" hidden>
           <button type="button" class="chip" data-land="auto" aria-pressed="false">Best fit</button><button type="button" class="chip" data-land="hill" aria-pressed="false">Hills</button><button type="button" class="chip" data-land="road" aria-pressed="false">Clear road</button>
@@ -70,7 +74,7 @@
         </div>
         <details id="more-opts">
           <summary>Options</summary>
-          <label class="row"><input type="checkbox" id="o-paved"> Stay on pavement</label>
+          <label class="row" id="o-paved-row"><input type="checkbox" id="o-paved"> Stay on pavement</label>
           <label class="row"><input type="checkbox" id="o-laps"> Repeat a hill or a clear stretch when it helps</label>
           <ul id="pins" class="pins" aria-label="Places on the map"></ul>
         </details>
@@ -83,6 +87,7 @@
   </main>
   <script>/*__RIDE_CORE__*/</script>
   <script>/*__DIRT_CORE__*/</script>
+  <script>/*__HILL_CORE__*/</script>
   <script>/*__ROUTE_CORE__*/</script>
   <script>/*__ROUTE_APP__*/</script>
 </body>

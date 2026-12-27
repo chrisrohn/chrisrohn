@@ -134,7 +134,8 @@ self.DirtCore = (() => {
       for (let k = 1; k < ps.length; k++) if (ps[k] !== ps[k - 1]) out.push({ ...s, a: ps[k - 1], b: ps[k] });
       return out;
     });
-    return contract(X, Y, segs, home, kx);
+    const decks = new Set(); for (const s of segs) if (s.level) decks.add(s.a < s.b ? key(s.a, s.b) : key(s.b, s.a));
+    return { ...contract(X, Y, segs, home, kx), deck: (a, b) => decks.has(a < b ? key(a, b) : key(b, a)) };
   }
 
   /** Junction to junction: the points between are kept with the road. */
@@ -161,7 +162,7 @@ self.DirtCore = (() => {
     for (let n = 0; n < N; n++) if (adj[n].length && !through(n)) for (const i of adj[n]) if (!used[i]) walk(n, i);
     for (let i = 0; i < segs.length; i++) if (!used[i]) walk(segs[i].a, i);
     const x = Float64Array.from(nodes, n => X[n]), y = Float64Array.from(nodes, n => Y[n]);
-    return { x, y, E, ll: n => ({ lat: home.lat + Y[n] / R, lon: home.lon + X[n] / kx }), at: (n) => [X[n], Y[n]] };
+    return { x, y, E, ll: n => ({ lat: home.lat + Y[n] / R, lon: home.lon + X[n] / kx }), at: (n) => [X[n], Y[n]], add: (px, py) => { X.push(px); Y.push(py); return X.length - 1; } };
   }
 
   /** Keeps only roads that can be ridden without turning back: those on some loop with the start's own neighbourhood. A
@@ -450,15 +451,28 @@ self.DirtCore = (() => {
     const line = [], road = [], want = [];   // road[i]: what leads to the i-th point
     const along = (p, d) => { for (let i = 1; i < p.length; i++) { const [x0, y0] = G.at(p[i - 1]), [x1, y1] = G.at(p[i]), l = Math.hypot(x1 - x0, y1 - y0); if (l >= d && l > 0) { const a = G.ll(p[i - 1]), b = G.ll(p[i]), t = d / l; return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t }; } d -= l; } return G.ll(p[p.length - 1]); };
     for (const [i, k] of path.entries()) {
-      const e = G.E[k >> 1], p = k & 1 ? [...e.pts].reverse() : e.pts, n = e.dirt ? (e.len < 70 ? 0 : Math.ceil(e.len / 900)) : e.len < 350 ? 0 : Math.ceil(e.len / 1500);
+      const e = G.E[k >> 1], p = k & 1 ? [...e.pts].reverse() : e.pts, n = e.dirt || e.pin ? (e.len < 70 ? 0 : Math.ceil(e.len / 900)) : e.len < 350 ? 0 : Math.ceil(e.len / 1500);
       for (const q of p) if (!line.length || line[line.length - 1] !== q) { line.push(q); road.push(e); }
-      for (let j = 0; j < n; j++) want.push({ p: along(p, e.len * (j + 0.5) / n), w: e.len / n * (e.dirt ? 3 : 1) });
+      for (let j = 0; j < n; j++) want.push({ p: along(p, e.len * (j + 0.5) / n), w: e.len / n * (e.pin ? 6 : e.dirt ? 3 : 1) });
       if (path[i + 1] === (k ^ 1)) want.push({ p: G.ll(p[p.length - 1]), w: 1e6 });
     }
     const MAX = 130, bar = want.length > MAX ? want.map(v => v.w).sort((x, y) => y - x)[MAX - 1] : 0;
     return { via: want.filter(v => v.w >= bar).slice(0, MAX).map(v => v.p), line: line.map(G.ll), road: road.map(e => ({ cost: e.cost, dirt: e.dirt })) };
   }
 
+  /** Everything that can be reached from the start, dead ends and all: a climbing ride decides for itself which are worth it. */
+  function reachable(g, limit) {
+    const N = g.x.length, on = Array.from({ length: N }, () => /** @type {any[]} */ ([])), seen = new Uint8Array(N);
+    for (const e of g.E) if (Math.hypot(g.x[e.a], g.y[e.a]) < limit && Math.hypot(g.x[e.b], g.y[e.b]) < limit) { on[e.a].push(e); on[e.b].push(e); }
+    let best = null;
+    for (const n of Array.from({ length: N }, (_, i) => i).filter(i => on[i].length && Math.hypot(g.x[i], g.y[i]) < 5000).sort((a, b) => Math.hypot(g.x[a], g.y[a]) - Math.hypot(g.x[b], g.y[b]))) {
+      if (seen[n]) continue;
+      const q = [n], E = new Set(); seen[n] = 1;
+      while (q.length) { const m = /** @type {number} */ (q.pop()); for (const e of on[m]) { E.add(e); const o = e.a === m ? e.b : e.a; if (!seen[o]) { seen[o] = 1; q.push(o); } } }
+      if (!best || E.size > 20 * best.E.size) best = { start: n, E };   // the nearest road that's part of something
+    }
+    return best ? shrink({ ...g, E: [...best.E], start: best.start }) : null;
+  }
   /** Is this spot on dirt the network knows (within 9 m)? 1 mapped unpaved, 0.7 a trail with no surface mapped, 0 no. */
   function finder(g) {
     const cells = new Map(), cell = 60, k0 = g.at(g.E[0] ? g.E[0].pts[0] : 0), o = g.ll(g.E[0] ? g.E[0].pts[0] : 0), kx = R * Math.cos(rad(o.lat));
@@ -473,5 +487,5 @@ self.DirtCore = (() => {
   /** Every piece of dirt in the network, for the map: [[{lat, lon}…]…], and how much there is (m). */
   function all(g) { const d = g.E.filter(e => e.dirt); return { lines: d.map(e => e.pts.map(g.ll)), len: d.reduce((a, e) => a + e.len, 0) }; }
 
-  return { tiles, kind, network, loopsOnly, solver, finder, all };
+  return { tiles, kind, network, loopsOnly, reachable, points, solver, finder, all };
 })();

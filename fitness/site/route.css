@@ -36,6 +36,12 @@ body.finder { --tap: 44px; }
 .stepper .chip { min-height: 56px; font-size: var(--fs-head); }
 .stepper output { text-align: center; font-size: var(--fs-figure); font-weight: 700; line-height: 1; letter-spacing: var(--track-figure); font-variant-numeric: tabular-nums; }
 .stepper output small { font-size: var(--fs-body); font-weight: 400; letter-spacing: 0; color: var(--ink-2); margin-left: var(--sp-1); }
+.typed { display: flex; justify-content: center; align-items: baseline; gap: var(--sp-1); }
+.typed[hidden], .stepper output[hidden] { display: none; }
+.typed input { width: 5.2ch; text-align: right; font: 700 var(--fs-figure)/1 var(--font); letter-spacing: var(--track-figure); font-variant-numeric: tabular-nums; color: var(--ink); background: transparent; border: 0; border-bottom: var(--rule-minor) solid var(--ink); border-radius: 0; padding: 0 0 2px; min-height: 48px; -moz-appearance: textfield; appearance: textfield; }
+.typed input::-webkit-inner-spin-button, .typed input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.typed input:focus-visible { outline: 0; border-bottom-color: var(--accent); box-shadow: 0 var(--rule-minor) 0 var(--accent); }
+.typed small { font-size: var(--fs-body); color: var(--ink-2); }
 .from { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .from .label { color: var(--ink-2); min-width: 3em; }
 #more-opts summary { min-height: 32px; }
@@ -71,4 +77,6 @@ body.finder { --tap: 44px; }
 .key i { width: 18px; height: 4px; background: var(--accent); }
 .key .k-path { background: var(--s2); } .key .k-dirt { background: var(--s3); } .key .k-major { background: var(--ink); } .key .k-all { background: var(--s3); height: 2px; opacity: .7; } .key .k-effort { background: var(--s2); height: 9px; opacity: .4; }
 .dot { width: 26px; height: 26px; display: grid; place-items: center; background: var(--ink); color: var(--page); border: 2px solid var(--page); font: 700 12px/1 var(--font); }
+.dot.lap { width: auto; min-width: 30px; padding: 0 5px; background: var(--s2); color: #ffffff; }
+:root[data-theme="dark"] .dot.lap { color: #111111; }
 .dot.start { border-radius: 50%; background: var(--accent); color: #ffffff; } .dot.avoid { background: var(--crit); color: #ffffff; } .dot.cross { background: var(--warn); color: #111111; } .dot.light { background: var(--good-ink); color: #ffffff; width: 18px; height: 18px; font-size: 9px; }
