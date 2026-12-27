@@ -53,6 +53,14 @@ export function readProfile(text) {
   return { way: tags => memo(ways, parts.way, tags), node: tags => memo(nodes, parts.node, tags) };
 }
 
+/** The county as the map's vector tiles have it (OpenMapTiles classes), one road to a grid line. */
+export function mapLines() {
+  const span = [...Array(2 * N + 1).keys()].map(i => i - N), out = [];
+  for (const i of span) { const t = road(i), props = { class: t.highway === "unclassified" ? "minor" : t.highway, surface: t.surface === "gravel" ? "unpaved" : "paved" };
+    for (const c of [span.map(j => at(i * STEP, j * STEP)), span.map(j => at(j * STEP, i * STEP))]) out.push({ props, coords: c.map(p => [p.lon, p.lat]) }); }
+  return out;
+}
+
 // ── the services ────────────────────────────────────────────────────────────────────────────────────────────
 const id = (x, y) => (y + N) * (2 * N + 1) + x + N;
 /** BRouter over the grid. @param {{lat: number, lon: number}[]} points @param {{lat: number, lon: number, r: number}[]} nogos @param {string} profile @param {any[][]} [walls] */

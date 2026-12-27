@@ -595,7 +595,16 @@ keeps it with your routes; **GPX** takes it anywhere. *Show me others* looks rou
   straight to the best, and fills the distance with **laps of the best hills** (up to
   three, a dozen times each at most) when that climbs more. Laps only go on roads
   that run both ways, away from main roads, never across one. *Options* turns laps off.
-- **Most dirt** puts gravel and dirt roads ahead of pavement. *Options → Stay on pavement* does the reverse.
+- **Most dirt** looks for the dirt first (`dirt-core.js`). It loads the map's own tiles round the start, builds the road
+  network from them on the phone, and finds every unpaved road, limestone path, two-track and trail a bike may use, all
+  drawn faintly on the map. Then it works out which pieces, in what order, make the ride with the most *different* dirt for
+  the time or distance, joined by the quietest links, and has BRouter follow it piece by piece. (If BRouter is busy, the
+  ride comes straight from the map's network.) A trail with no surface mapped counts for a little less, and the ride says
+  how much of it there is; a path beside a road with none mapped is taken as paved. *Options → Stay on pavement* does the
+  reverse.
+- **No pointless stubs.** A side street ridden out and straight back, or once round a block, is cut from every ride. One
+  stays only when it's the point: a dead-end dirt road at least 400 m deep on a dirt ride, a hill on a climbing one, or a
+  place you asked to ride through.
 - **Your time.** `build.past_rides` sends the last year's outdoor road and gravel rides (up to 40) as bare numbers: distance,
   climbing, moving time, heart rate as a share of threshold, dirt or not. No dates or places. From those the planner learns
   the power that explains your real speeds, so your bike, tires and position are already in it. Mountain biking is left out,
@@ -1113,7 +1122,7 @@ legs actually felt on the bike.
 | `raceday.py`, `racewx.py` | race day: the morning timeline from your wave's gun, pacing, bottles, the course's hills and clock, and the course forecast turned into kit, tire pressures, bike prep and riding for every weather case |
 | `course.py`, `courses/` | a race's course from the organizer's GPX: length, climbing (recorder-style and ride mode's), hills, thirds and finale, the profile, the wind along it, and the thinned line for ride mode |
 | `workouts.py` | structured steps (HR targets from threshold HR) for ride mode |
-| `site/` | the dashboard (`shell.js`: data, install, offline; `app.js`: the page), the route planner (`route-core.js`: the road profile, loops, laps, crossings, your speed, efforts on the road; `route.js`: the page), what the pages share (`common.js`), ride mode (`ride-core.js`: routes, navigation, climbs, the sun, workout tailoring, FIT / GPX / TCX, smart-trainer protocols, offline routing from vector tiles, the battery forecast, the ride packed for the sync; `ride.js`: the screens, sensors and trainer, map, recording and sending), styles, SVG charts, `csp.txt`, `manifest.webmanifest`, `sw.js` (offline, map tiles, the share target) and `icons/` |
+| `site/` | the dashboard (`shell.js`: data, install, offline; `app.js`: the page), the route planner (`route-core.js`: the road profile, loops, laps, crossings, your speed, efforts on the road; `dirt-core.js`: the dirt in reach and the ride with the most of it; `route.js`: the page), what the pages share (`common.js`), ride mode (`ride-core.js`: routes, navigation, climbs, the sun, workout tailoring, FIT / GPX / TCX, smart-trainer protocols, offline routing from vector tiles, the battery forecast, the ride packed for the sync; `ride.js`: the screens, sensors and trainer, map, recording and sending), styles, SVG charts, `csp.txt`, `manifest.webmanifest`, `sw.js` (offline, map tiles, the share target) and `icons/` |
 | `demo.py` | the synthetic athlete |
 | `fonts/` | Nimbus Sans L (URW, GPL v2): the source OTFs, the license, and `subset.sh`, which writes the app's `site/fonts/*.woff2` |
 

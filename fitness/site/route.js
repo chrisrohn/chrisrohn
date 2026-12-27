@@ -77,7 +77,7 @@
   }
   function changed() { ls.set("fitness-route-avoid", avoid.length ? JSON.stringify(avoid) : null); keepAsk(); paint(); }
   all("[data-goal]").forEach(b => b.addEventListener("click", () => { A.goal = b.dataset.goal; changed(); }));
-  all("[data-kind]").forEach(b => b.addEventListener("click", () => { A.kind = b.dataset.kind; if (A.kind === "gravel") A.paved = false; changed(); }));
+  all("[data-kind]").forEach(b => b.addEventListener("click", () => { A.kind = b.dataset.kind; if (A.kind === "gravel") A.paved = false; changed(); drawDirt(); }));
   all("[data-land]").forEach(b => b.addEventListener("click", () => { A.land = b.dataset.land; changed(); }));
   $("day").addEventListener("change", () => { A.day = +$("day").value; A.land = "auto"; changed(); });
   const step = up => { if (A.goal === "distance") A.dist = Math.max(5, Math.min(km ? 200 : 150, A.dist + up * 5)); else A.mins = Math.max(30, Math.min(720, A.mins + up * 15)); changed(); };
@@ -131,6 +131,25 @@
       if (!r.ok || !text.trimStart().startsWith("{")) throw new Error(text.slice(0, 200) || `router ${r.status}`);
       return JSON.parse(text);
     },
+    /** The map's own tiles, decoded: every road, path and trail near the start (kept in the map's offline cache, so once is enough). */
+    async tiles(list) {
+      const t = await (await timed("https://tiles.openfreemap.org/planet", 10000)).json(), url = t.tiles && t.tiles[0], out = [], left = list.slice();
+      if (!url) throw new Error("tiles");
+      await Promise.all(Array.from({ length: 8 }, async () => {
+        while (left.length) {
+          const [z, x, y] = left.pop();
+          for (let go = 0; go < 2; go++) try {
+            const r = await timed(url.replace("{z}", z).replace("{x}", x).replace("{y}", y), 20000);
+            if (r.ok) { out.push({ tile: [z, x, y], lines: C.mvtLines(new Uint8Array(await r.arrayBuffer()), z, x, y, ["transportation"]).transportation }); break; }
+            if (r.status === 404) break;   // open water: nothing there
+          } catch { /* once more, then without it */ }
+        }
+      }));
+      if (out.length < list.length * 0.8) throw new Error("tiles");
+      return out;
+    },
+    far: m => dist(m),
+    dirt(all) { M.dirt = all; drawDirt(); },
     async heights(points) {
       const p = new URLSearchParams({ latitude: points.map(x => x.lat.toFixed(4)).join(","), longitude: points.map(x => x.lon.toFixed(4)).join(",") });
       const r = await timed(`https://api.open-meteo.com/v1/elevation?${p}`, 10000);
@@ -188,6 +207,7 @@
     add("Quiet roads and paths", pct(s.quiet / T));
     if (s.bike / T >= 0.02) add("On bike routes", pct(s.bike / T));
     add("Dirt and gravel", s.dirt / T < 0.01 ? "None mapped" : `${pct(s.dirt / T)} · ${dist(s.dirt)}`);
+    if (s.guess > 300) add("Of that, trail with no surface mapped", dist(s.guess));
     add("Main road", s.major < 30 ? "None" : `${short(s.major)}${s.major > s.longestMajor + 60 ? `, ${short(s.longestMajor)} at most in one go` : ""}`, s.longestMajor > 1200);
     const X = s.crossings + s.litCrossings, bad = [...new Set(s.halts.filter(h => h.kind === "cross" && h.road).map(h => h.road))].slice(0, 3).join(", ");
     add("Main-road crossings", !s.checked ? (s.crossings ? `${s.crossings} without a light (not double-checked)` : s.guessed ? "No busy one without a light (not double-checked)" : "Not checked") : !X ? "None" : s.crossings ? `${s.litCrossings} of ${X} at a light${bad ? `, none at ${bad}` : ""}` : X === 1 ? "1, at a light" : `All ${X} at a light`, s.crossings > 0);
@@ -243,7 +263,7 @@
   }
 
   // ── the map (MapLibre, OpenFreeMap), or the lines drawn plainly without it ─────────────────────────────────
-  const M = { map: null, lib: null, ready: false, plain: false, marks: [], pins: [] }, STYLE = "https://tiles.openfreemap.org/styles/liberty";
+  const M = { dirt: null, map: null, lib: null, ready: false, plain: false, marks: [], pins: [] }, STYLE = "https://tiles.openfreemap.org/styles/liberty";
   const css = n => getComputedStyle(document.body).getPropertyValue(n).trim() || "#888", dark = () => document.documentElement.dataset.theme !== "light";
   const fc = f => ({ type: "FeatureCollection", features: f }), line = (pts, properties = {}) => ({ type: "Feature", properties, geometry: { type: "LineString", coordinates: pts.map(p => [p.lon, p.lat]) } });
   async function openMap() {
@@ -262,13 +282,14 @@
       map.on("load", () => {
         M.ready = true;
         for (const l of map.getStyle().layers || []) if (l["source-layer"] === "poi" || /^poi/.test(l.id)) map.setLayoutProperty(l.id, "visibility", "none");
-        for (const id of ["others", "effort", "road"]) map.addSource(id, { type: "geojson", data: fc([]) });
+        for (const id of ["dirt", "others", "effort", "road"]) map.addSource(id, { type: "geojson", data: fc([]) });
         const join = { "line-join": "round", "line-cap": "round" }, w = (a, b) => ["interpolate", ["linear"], ["zoom"], 9, a, 15, b];
+        map.addLayer({ id: "dirt", type: "line", source: "dirt", layout: join, paint: { "line-color": css("--s3"), "line-width": w(1, 3), "line-opacity": 0.65 } });
         map.addLayer({ id: "others", type: "line", source: "others", layout: join, paint: { "line-color": css("--muted"), "line-width": w(2, 5), "line-opacity": 0.7 } });
         map.addLayer({ id: "effort", type: "line", source: "effort", layout: join, paint: { "line-color": css("--s2"), "line-width": w(12, 24), "line-opacity": 0.4 } });
         map.addLayer({ id: "casing", type: "line", source: "road", layout: join, paint: { "line-color": dark() ? "#000000" : "#ffffff", "line-width": w(6, 13) } });
         map.addLayer({ id: "road", type: "line", source: "road", layout: join, paint: { "line-color": ["match", ["get", "kind"], "major", css("--ink"), "dirt", css("--s3"), "path", css("--s2"), css("--accent")], "line-width": w(3.5, 8) } });
-        drawRides(true); drawPins();
+        drawDirt(); drawRides(true); drawPins();
       });
       map.on("click", e => {
         const hit = M.ready ? map.queryRenderedFeatures([[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]], { layers: ["others"] })[0] : null;
@@ -286,6 +307,12 @@
     const s = start();
     if (s) M.pins.push(dot("start", "S", s, "Start"));
     through.forEach((p, i) => M.pins.push(dot("", String(i + 1), p, `Ride through ${i + 1}`))); avoid.forEach(p => M.pins.push(dot("avoid", "×", p, "Avoid")));
+  }
+  /** Every piece of dirt the search found in reach, under the rides: what there is, and what a ride leaves out. */
+  function drawDirt() {
+    const l = (M.dirt && A.kind === "gravel" && M.dirt.lines) || [];
+    $("key-all").hidden = !l.length;
+    if (M.ready) M.map.getSource("dirt").setData(fc(l.map(p => line(p))));
   }
   function drawRides(fit = false) {
     const r = rides[on];

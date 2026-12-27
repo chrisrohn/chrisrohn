@@ -5,7 +5,7 @@
 //   buildStandalone(out)  the whole app at <out>/ — what the app's own site serves:
 //     index.html          the dashboard shell — holds no one's data; a phone link or a data file brings it, kept on the device
 //     ride.html           ride mode, the cycling computer (ride-core.js + ride.js inlined)
-//     route.html          the route planner (ride-core.js + route-core.js + route.js inlined)
+//     route.html          the route planner (ride-core.js + dirt-core.js + route-core.js + route.js inlined)
 //     move.html           the other end of a move from an old address (move-in.js)
 //     vendor/             MapLibre GL, for the map (loaded only on the Map screen)
 //     manifest.webmanifest, sw.js, icons/, fonts/, .nojekyll, robots.txt   installable, offline, not indexed
@@ -64,7 +64,7 @@ export function pages() {
   const index = lockDown(part("index.html").replace("/*__COMMON__*/", () => part("common.js")).replace("/*__STYLE__*/", () => part("style.css")).replace("/*__SHELL__*/", () => part("shell.js"))
     .replace("/*__APP__*/", () => part("app.js")).replace("__DATA__", ""));
   const route = lockDown(part("route.html").replace("/*__COMMON__*/", () => part("common.js")).replace("/*__STYLE__*/", () => part("style.css")).replace("/*__ROUTE_STYLE__*/", () => part("route.css"))
-    .replace("/*__RIDE_CORE__*/", () => part("ride-core.js")).replace("/*__ROUTE_CORE__*/", () => part("route-core.js")).replace("/*__ROUTE_APP__*/", () => part("route.js")));
+    .replace("/*__RIDE_CORE__*/", () => part("ride-core.js")).replace("/*__DIRT_CORE__*/", () => part("dirt-core.js")).replace("/*__ROUTE_CORE__*/", () => part("route-core.js")).replace("/*__ROUTE_APP__*/", () => part("route.js")));
   return { ride, route, index };
 }
 

@@ -91,10 +91,10 @@ assign wide = if ( and mainroad lanes=3|4|5|6|7 ) then 1.5 else 0
 assign busy = multiply ( add traffic add fast wide ) ( if lane then 0.6 else 1 )
 
 assign surfacecost =
-  if      rough         then 4
+  if      rough         then ${style === "gravel" ? 0.6 : 4}
   else if loose         then ${dirt}
   else if highway=track then ( if sealed then ${sealed} else ${track} )
-  else if highway=path  then ( if sealed then ${sealed} else ${paved ? 6 : 2} )
+  else if highway=path  then ( if sealed then ${sealed} else ${paved ? 6 : style === "gravel" ? 0 : 2} )
   else ${sealed}
 
 assign roadcost =
@@ -108,7 +108,7 @@ assign roadcost =
   else if highway=cycleway                 then ${style === "open" ? 1.6 : 1.25}
   else if highway=service                  then 2.2
   else if highway=track                    then 1.3
-  else if highway=path                     then ( if bicycle=yes|designated then 1.4 else 3 )
+  else if highway=path                     then ( if bicycle=yes|designated then ${style === "gravel" ? "1 else 1.2" : "1.4 else 3"} )
   else if highway=road                     then 2
   else if highway=footway|pedestrian       then ( if bicycle=yes|designated then 1.8 else 4 )
   else if highway=bridleway                then 6
@@ -168,23 +168,37 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
   const dedupe = pts => pts.filter((p, i) => !i || hav(pts[i - 1], p) >= 0.5);
   const cumOf = pts => { const c = new Float64Array(pts.length); for (let i = 1; i < pts.length; i++) c[i] = c[i - 1] + hav(pts[i - 1], pts[i]); return c; };
 
-  /** Via points pull a loop down dead ends: out and straight back on the same road. Those are cut, unless `keep` wants one (a
-   *  hill road that ends at the top is a fine climb). */
-  function pruneSpurs(points, keep = null) {
-    const pts = points.slice(), same = (a, b) => a && b && hav(a, b) < 3;
-    for (let i = 1; i < pts.length - 1; i++) {
-      if (!same(pts[i - 1], pts[i + 1])) continue;
-      let k = 1;
-      while (i - k - 1 >= 0 && i + k + 1 < pts.length && same(pts[i - k - 1], pts[i + k + 1])) k++;
-      if (i - k === 0 && i + k === pts.length - 1) continue;   // there and back is the whole ride: leave it
-      if (keep && keep(pts.slice(i - k, i + 1))) { i += k; continue; }
-      pts.splice(i - k + 1, 2 * k);
-      i = Math.max(0, i - k - 1);
+  /** Via points pull a ride down side streets and straight back, or round a block for nothing. Every such stub is cut: a place
+   *  the ride comes back to within a third of its length, having mostly retraced its own steps (or only circled up to 1 km).
+   *  `keep` says which are worth it: a dead-end dirt road on a dirt ride, a hill on a climbing one, a place you asked for. */
+  function cutStubs(points, keep = null) {
+    let pts = points.slice(), from = 0;
+    const cell = p => [Math.round(p.lat * 2e4), Math.round(p.lon * 1.5e4)], spot = p => cell(p).join(":");   // about 5 m
+    for (let guard = 0; guard < 200; guard++) {
+      const cum = cumOf(pts), total = cum[cum.length - 1], later = new Map();
+      pts.forEach((p, k) => { const s = spot(p); if (!later.has(s)) later.set(s, []); later.get(s).push(k); });
+      let cut = null;
+      for (let i = from; i < pts.length - 2 && !cut; i++) {
+        const near = [], [la, lo] = cell(pts[i]);
+        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const j of later.get(`${la + a}:${lo + b}`) || []) if (j > i + 1 && cum[j] - cum[i] < total / 3 && hav(pts[i], pts[j]) < 5) near.push(j);
+        for (const j of near.sort((a, b) => b - a)) {   // the longest way round first
+          const len = cum[j] - cum[i], seen = new Set();
+          let back = 0;
+          for (let k = i + 1; k <= j; k++) { const a = spot(pts[k - 1]), b = spot(pts[k]), key = a < b ? `${a}|${b}` : `${b}|${a}`; if (seen.has(key)) back += 2 * (cum[k] - cum[k - 1]); else seen.add(key); }
+          if ((back / Math.max(1, len) > 0.5 || len < 1000) && !(keep && keep(pts.slice(i, j + 1)))) { cut = [i, j]; break; }
+        }
+      }
+      if (!cut) return pts;
+      pts = [...pts.slice(0, cut[0] + 1), ...pts.slice(cut[1] + 1)];
+      from = Math.max(0, cut[0] - 2);
     }
     return pts;
   }
-  /** A road out and back worth keeping on a climbing ride: it ends up a hill, 15 m+ at 2.5 %+. */
-  const worthClimbing = leg => { const cum = cumOf(leg), end = leg.length - 1; return leg.some((p, i) => { const up = (leg[end].ele ?? 0) - (p.ele ?? 0); return up >= 15 && up / Math.max(1, cum[end] - cum[i]) >= 0.025; }); };
+  /** An out-and-back worth its turn on a climbing ride: it goes up a hill, 15 m+ at 2.5 %+. */
+  const worthClimbing = leg => {
+    const cum = cumOf(leg), top = leg.reduce((b, p, i) => ((p.ele ?? 0) > (leg[b].ele ?? 0) ? i : b), 0);
+    return leg.slice(0, top).some((p, i) => { const up = (leg[top].ele ?? 0) - (p.ele ?? 0); return up >= 15 && up / Math.max(1, cum[top] - cum[i]) >= 0.025; });
+  };
 
   // ── what each road is ─────────────────────────────────────────────────────────────────────────────────────
   const BASE = { cycleway: 0, path: 0, track: 0.02, bridleway: 0, footway: 0, pedestrian: 0, living_street: 0.1, residential: 0.15, service: 0.15, unclassified: 0.18, road: 0.2,
@@ -210,28 +224,36 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     if (SEALED.test(s)) return false;
     const h = cls(t), g = String((t && t.tracktype) || "");
     if (h === "track") return g !== "grade1";
-    if (h === "path" || h === "bridleway") return true;
+    if (h === "path" || h === "bridleway") return /^(yes|designated)$/.test(String(t.bicycle || "")) && !t["mtb:scale"] ? null : true;
     return /^(trunk|primary|secondary|tertiary|residential|living_street|cycleway)$/.test(h) ? false : null;
   }
   const isRough = t => /^(sand|mud|grass|rock|stone)$/.test(String((t && t.surface) || "")) || /^(very_bad|horrible|very_horrible|impassable)$/.test(String((t && t.smoothness) || ""));
   const onBikeRoute = t => cls(t) === "cycleway" || (t && (t.bicycle_road === "yes" || ["icn", "ncn", "rcn", "lcn"].some(k => t[`route_bicycle_${k}`] === "yes") || ["cycleway", "cycleway:right", "cycleway:both"].some(k => /^(lane|track)$/.test(t[k] || ""))));
 
+  /** Whether the ride is on dirt between two points, and whether the map says so outright. A path with no surface mapped is settled
+   *  by the dirt ride's own look at the network (`raw.dirtAt`), which knows a trail from a paved path beside a road. */
+  function dirtOf(raw, i) {
+    const t = raw.ways[raw.points[i].w] || {}, d = isDirt(t), s = String(t.surface || ""), known = LOOSE.test(s) || SEALED.test(s) || !!t.tracktype;
+    if (known || !raw.dirtAt) return [d, known];
+    const a = raw.points[i - 1], b = raw.points[i], k = raw.dirtAt({ lat: (a.lat + b.lat) / 2, lon: (a.lon + b.lon) / 2 });
+    return /^(path|track|cycleway|footway|bridleway)$/.test(cls(t)) || k === 1 ? [k > 0, k === 1] : [d, false];
+  }
   /** Everything the ride is made of. `osm` (crossings()) replaces the router's guess at busy crossings once it's been checked. */
   function survey(raw, route, osm = null) {
     const pts = raw.points, cum = cumOf(pts), total = cum[cum.length - 1], n = pts.length;
-    const S = { total, quiet: 0, dirt: 0, unknown: 0, rough: 0, major: 0, longestMajor: 0, bike: 0, traffic: 0, repeat: 0, halts: [], checked: !!osm, guessed: pts.some(p => p.n && p.n.estimated_crossing_class) };
+    const S = { total, quiet: 0, dirt: 0, fresh: 0, guess: 0, unknown: 0, rough: 0, major: 0, longestMajor: 0, bike: 0, traffic: 0, repeat: 0, halts: [], checked: !!osm, guessed: pts.some(p => p.n && p.n.estimated_crossing_class) };
     const seen = new Set();
     let run = 0, gap = 0;
     for (let i = 1; i < n; i++) {
-      const t = raw.ways[pts[i].w] || {}, d = cum[i] - cum[i - 1], x = traffic(t), dirt = isDirt(t);
+      const t = raw.ways[pts[i].w] || {}, d = cum[i] - cum[i - 1], x = traffic(t), [dirt, sure] = dirtOf(raw, i);
       S.traffic += x * d;
       if (x < 0.5) S.quiet += d;
-      if (dirt) S.dirt += d; else if (dirt == null) S.unknown += d;
+      if (dirt) { S.dirt += d; if (!sure) S.guess += d; } else if (dirt == null) S.unknown += d;
       if (isRough(t)) S.rough += d;
       if (onBikeRoute(t)) S.bike += d;
       if (isMajor(t)) { run += d + gap; gap = 0; S.major += d; S.longestMajor = Math.max(S.longestMajor, run); } else { gap += d; if (gap > 40) run = gap = 0; }
       const a = `${pts[i - 1].lat.toFixed(5)},${pts[i - 1].lon.toFixed(5)}`, b = `${pts[i].lat.toFixed(5)},${pts[i].lon.toFixed(5)}`, k = a < b ? `${a}|${b}` : `${b}|${a}`;
-      if (seen.has(k)) S.repeat += d; else seen.add(k);
+      if (seen.has(k)) S.repeat += d; else { seen.add(k); if (dirt) S.fresh += sure ? d : 0.7 * d; }
     }
     S.traffic /= Math.max(1, total);
     const add = (kind, along, i, extra = {}) => { const last = S.halts.findLast(h => h.kind === kind); if (!last || along - last.along > 45) S.halts.push({ kind, along, lat: pts[i].lat, lon: pts[i].lon, ...extra }); };
@@ -259,7 +281,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
   function pieces(raw) {
     const out = [];
     for (let i = 1; i < raw.points.length; i++) {
-      const t = raw.ways[raw.points[i].w] || {}, kind = isMajor(t) ? "major" : isDirt(t) ? "dirt" : cls(t) === "cycleway" ? "path" : "road", last = out[out.length - 1];
+      const t = raw.ways[raw.points[i].w] || {}, kind = isMajor(t) ? "major" : dirtOf(raw, i)[0] ? "dirt" : cls(t) === "cycleway" ? "path" : "road", last = out[out.length - 1];
       if (last && last.kind === kind) last.pts.push(raw.points[i]); else out.push({ kind, pts: [raw.points[i - 1], raw.points[i]] });
     }
     return out;
@@ -554,9 +576,9 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     const again = laps.reduce((a, l) => a + (l.n - 1) * 2 * l.len, 0), T = Math.max(1, sv.total);
     let score = 3.2 * sv.traffic + 7 * sv.major / T + clamp((sv.longestMajor - 400) / 400, 0, 4) * 0.7
       + sv.halts.reduce((a, h) => a + (h.kind === "cross" ? (h.cls === "secondary" ? 0.2 : 0.55) : 0), 0) * Math.min(1, 40 / km)
-      + (sv.stops * 0.03 + sv.lights * 0.03) * Math.min(1, 40 / km) + Math.max(0, sv.repeat - again) / T * 1.8 + Math.max(0, off - 0.03) * 6 - 0.5 * sv.bike / T + sv.rough / T * 1.5;
+      + (sv.stops * 0.03 + sv.lights * 0.03) * Math.min(1, 40 / km) + Math.max(0, sv.repeat - again) / T * 1.8 + Math.max(0, off - 0.03) * 6 - 0.5 * sv.bike / T + (req.style === "gravel" ? 0 : sv.rough / T * 1.5);
     if (req.style === "climb") score -= clamp(route.gain / km, 0, 40) * 0.3;
-    if (req.style === "gravel") score -= 3 * sv.dirt / T;
+    if (req.style === "gravel") score -= 10 * sv.fresh / T;   // different dirt: the same road back again counts once
     if (req.paved) score += 4 * sv.dirt / T;
     if (fit) score += 1.7 * fit.cost;
     if (req.wind != null && !laps.length) score += 0.15 * Math.cos(rad(turnAngle(midOf(req.start, raw.points.slice(0, Math.ceil(raw.points.length / 3))), req.wind))) * -1;   // into the wind first
@@ -568,10 +590,12 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     if (top && top.n > 1) return top.stretch ? `${top.n} × the clear stretch ${way}` : `${top.n} × the hill ${way}`;
     return `${req.items ? "Workout loop" : req.style === "climb" ? "Climbing loop" : req.style === "gravel" ? "Dirt loop" : "Quiet loop"} ${way}`;
   }
+  /** @type {any} the last network looked at: "show me others" and a new distance from the same place start from it */
+  let memo = null;
   /** Runs jobs a few at a time (a free public router: never more than two of ours at once). */
   async function pool(jobs, n = 2) { let i = 0; await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, async () => { while (i < jobs.length) await jobs[i++](); })); }
 
-  /** Finds the ride. The goal is a distance, a time or a workout; the start is a point; `io` reaches the world:
+  /** Finds the ride. A dirt ride also takes io.tiles(list) → decoded map tiles, and tells io.dirt(all) what it found. The goal is a distance, a time or a workout; the start is a point; `io` reaches the world:
    *    io.route(points, nogos, style, walls) → BRouter's GeoJSON;  io.heights(points) → metres;  io.crossings(query) → Overpass's JSON
    *  (the last two may fail: the planner carries on without them). `show(rides, note)` gets the best so far as they come in.
    *  @param {{start: any, goal: {kind: "distance"|"time"|"workout", metres?: number, secs?: number, steps?: any[], terrain?: string}, style?: string, paved?: boolean, laps?: boolean, you: any, avoid?: any[], through?: any[], wind?: number|null, turn?: number}} ask */
@@ -597,6 +621,14 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
         high = [...wide, ...rise([...close, ...wide], [...h2, ...wide.map(p => p.h)], Math.max(1500, reach * 0.3)).slice(0, close.length)];
       } catch { high = null; }
     }
+    /** A router's answer as a ride: its pointless stubs cut, the ones worth it kept (a dead-end dirt road on a dirt ride, a hill on a
+     *  climbing one, a place you asked to go through). */
+    const dress = (got, line, dirtAt = null) => {
+      const raw = { ...got, line, ...(dirtAt ? { dirtAt } : {}) }, asked = leg => through.some(q => leg.some(p => hav(p, q) < 80));
+      const dirty = leg => { const cum = cumOf(leg); if (cum[leg.length - 1] < 700) return false; let d = 0; for (let i = 1; i < leg.length; i++) if (dirtOf({ ...raw, points: leg }, i)[0]) d += cum[i] - cum[i - 1]; return d >= 0.6 * cum[leg.length - 1]; };
+      raw.points = cutStubs(got.points, leg => asked(leg) || (hilly && worthClimbing(leg)) || (req.style === "gravel" && dirty(leg)));
+      return raw;
+    };
     const publish = note => { if (stopped()) return; show(best(), note); };
     /** The three best that aren't the same ride twice. */
     const best = () => {
@@ -632,7 +664,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
         }
         let raw;
         try { raw = parse(await io.route([start, ...via, start], avoid, roads)); } catch (e) { failed.push(e); return; }
-        raw = { ...raw, points: pruneSpurs(raw.points, hilly ? worthClimbing : null), line: [start, ...via, start] };
+        raw = dress(raw, [start, ...via, start]);
         if (raw.points.length < 10) return;
         const got = measure(raw), r = got / (want * share);
         if (go === 0 && !hill && !tour && (req.items ? r < 0.97 * share || r > 1.12 : Math.abs(r - 1) > 0.1)) { mine = clamp(mine / r, 0.25, 3); scale = Math.sqrt(scale * mine); if (Math.abs(r - 1) > (share < 1 ? 0.3 : 0.1)) continue; }
@@ -643,9 +675,61 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
         return;
       }
     };
+    /** A dirt ride as the map's network has it, with the ground's height at 200 points along it. */
+    const onMap = async r => {
+      const name = c => (c >= 9 ? "trunk" : c >= 5 ? "primary" : c === 2.4 ? "secondary" : c === 1.45 ? "tertiary" : c === 1.5 ? "service" : c === 0.75 ? "path" : c === 1 ? "cycleway" : "unclassified");
+      const ways = [], id = new Map(), pts = r.line.map((p, i) => { const { cost, dirt } = r.road[i], k = `${cost}:${dirt}`; if (!id.has(k)) { id.set(k, ways.length); ways.push({ highway: name(cost), ...(dirt === 1 ? { surface: "unpaved" } : {}) }); } return { ...p, ele: null, w: id.get(k), n: null }; });
+      const points = dedupe(pts), cum = cumOf(points), total = cum[cum.length - 1];
+      if (io.heights) try {
+        const at = Array.from({ length: 200 }, (_, k) => k / 199 * total), idx = at.map(d => cum.findIndex(c => c >= d - 1e-6)).map(i => (i < 0 ? points.length - 1 : i)), h = (await Promise.all([idx.slice(0, 100), idx.slice(100)].map(l => io.heights(l.map(i => points[i]))))).flat();
+        points.forEach((p, i) => { const f = cum[i] / total * 199, k = Math.min(198, Math.floor(f)); if (Number.isFinite(h[k]) && Number.isFinite(h[k + 1])) p.ele = h[k] + (h[k + 1] - h[k]) * (f - k); });
+      } catch { /* without heights, then */ }
+      return { points, ways };
+    };
+    /** Most dirt: every unpaved road, path and trail in reach, and the loops that string the most of them together (dirt-core.js),
+     *  each then routed through its pieces. False when the map or the dirt isn't there: ordinary loops that lean to dirt then. */
+    const dirtRides = async () => {
+      const DC = /** @type {any} */ (self).DirtCore, reach = Math.min(D * 0.36, 30000), key = JSON.stringify([start, Math.ceil(reach / 1500), avoid]);
+      try {
+        if (!memo || memo.key !== key) {
+          publish(`Mapping every dirt road and trail within ${io.far ? io.far(reach) : `${Math.round(reach / 1000)} km`}…`);
+          const parts = await io.tiles(DC.tiles(start, reach));
+          if (stopped()) return false;
+          const g = DC.loopsOnly(DC.network(parts, start, avoid));
+          memo = { key, g, all: g ? DC.all(g) : { lines: [], len: 0 }, at: g ? DC.finder(g) : null, most: 0, solver: null };
+        }
+        if (io.dirt) io.dirt(memo.all);
+        if (!memo.g || memo.all.len < 500) return false;
+        publish("Stringing the dirt together…");
+        const most = D * 1.35;
+        if (!memo.solver || memo.most < most) Object.assign(memo, { solver: await DC.solver(memo.g, most), most });
+        let size = D;
+        for (let go = 0; go < 2 && !stopped(); go++) {
+          const rides = await memo.solver.rides(size, { n: go ? 3 : 1, seed: 1 + turn * 7 + go }), got = [];   // one first, to see how fast this country rides; then three the right size
+          if (!rides.length) return false;
+          await pool(rides.map(r => async () => {
+            if (stopped()) return;
+            let via = r.via.slice();
+            for (const q of through) { const l = [start, ...via, start]; let at = 0, add = Infinity; for (let i = 0; i + 1 < l.length; i++) { const d = hav(l[i], q) + hav(q, l[i + 1]) - hav(l[i], l[i + 1]); if (d < add) { add = d; at = i; } } via.splice(at, 0, q); }
+            const line = [start, ...via, start];
+            let raw;
+            try { raw = dress(parse(await io.route(line, avoid, roads)), line, memo.at); } catch (e) {   // the router's busy, or balked: the ride's already drawn on the map's own roads
+              failed.push(e);
+              if (through.length) return;
+              raw = dress(await onMap(r), null, memo.at);
+            }
+            got.push(measure(raw) / want); keep(judge(raw, req)); publish("Stringing the dirt together…");
+          }));
+          if (got.length) size = clamp(size / /** @type {number} */ (median(got)), D * 0.6, most);
+        }
+        return found.length > 0;
+      } catch { return false; }
+    };
     // the first one alone: it learns how far the roads here stretch a loop, so the rest come out the right size at once
     const short = laps && (hilly || req.items) ? 0.6 : 1;
-    await attempt(dirs[0], 1);
+    const planned = req.style === "gravel" && !req.items && !req.paved && io.tiles ? await dirtRides() : false;
+    if (stopped()) return [];
+    if (!planned) await attempt(dirs[0], 1);
     if (!found.length && failed.some(e => e && e.down)) throw new Error("router");   // it isn't answering at all: say so now
     /** @type {any[]} */
     const hills = [], peaks = [];
@@ -661,7 +745,7 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
       if (picked.length && spare > D * 0.12) picked = [...picked, move(start, bearing(start, t.o[0]) + 180, spare / 2)];
       if (picked.length > 1) tour = round(picked).o;
     }
-    await pool([...(tour ? [() => attempt(0, 1, null, tour)] : []), ...hills.map(h => () => attempt(0, 1, h)), ...dirs.slice(1, 6 - hills.length - (tour ? 1 : 0)).map((d, i) => () => (stopped() ? Promise.resolve() : attempt(d, i % 2 ? 1 : short)))]);
+    if (!planned) await pool([...(tour ? [() => attempt(0, 1, null, tour)] : []), ...hills.map(h => () => attempt(0, 1, h)), ...dirs.slice(1, 6 - hills.length - (tour ? 1 : 0)).map((d, i) => () => (stopped() ? Promise.resolve() : attempt(d, i % 2 ? 1 : short)))]);
     // the best hill any of those roads went over is worth a trip of its own, if it hasn't had one
     if (hilly && laps && !stopped()) {
       const seen = found.flatMap(r => r.route.climbs.filter(c => c.gain >= 15 && canLap(r.raw, c.start, c.end, r.sv.halts)).map(c => ({ ...C.pointAt(r.route, c.end), worth: c.gain * Math.min(0.1, c.grade) }))).sort((a, b) => b.worth - a.worth);
@@ -686,13 +770,13 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     };
     try {
       top = await look(top);
-      const redo = [], fix = top.filter(r => r.raw.line).map(r => ({ r, bad: r.sv.halts.filter(h => h.kind === "cross").slice(0, 10) })).filter(x => x.bad.length);
+      const redo = [], fix = top.filter(r => r.raw.line && !failed.some(e => e && e.down)).map(r => ({ r, bad: r.sv.halts.filter(h => h.kind === "cross").slice(0, 10) })).filter(x => x.bad.length);
       const area = fix.length && !stopped() ? await io.crossings(nearbyQuery(fix.flatMap(x => x.bad).filter((h, i, a) => a.findIndex(o => hav(o, h) < 800) === i))) : null;
       await pool(fix.map(({ r, bad }) => async () => {
         const shut = walls(bad, area);
         if (!shut.length || stopped()) return;
         try {
-          const got = parse(await io.route(r.raw.line, avoid, roads, shut)), raw = { ...got, points: pruneSpurs(got.points, hilly ? worthClimbing : null), line: r.raw.line };
+          const got = parse(await io.route(r.raw.line, avoid, roads, shut)), raw = dress(got, r.raw.line, r.raw.dirtAt);
           const n = r.laps.length ? lapped(raw) : judge(raw, req);
           if (n && n.off <= Math.max(0.15, r.off)) redo.push({ n, r });
         } catch { /* no way round: the crossing stays, and it's marked */ }
@@ -715,6 +799,6 @@ assign initialcost = if bikeaccess then ( add crossingcost haltcost ) else if fo
     return { name: r.name, points: r.raw.points.map(p => ({ lat: p.lat, lon: p.lon, ele: p.ele })), marks: marks.sort((a, b) => a.at - b.at) };
   }
 
-  return { profile, parse, tagsOf, pruneSpurs, traffic, isMajor, isDirt, survey, pieces, simplify, crossingQuery, crossings, nearbyQuery, walls, rider, course, rideTime, efforts, terrainFor, trouble, place,
+  return { profile, parse, tagsOf, cutStubs, traffic, isMajor, isDirt, survey, pieces, simplify, crossingQuery, crossings, nearbyQuery, walls, rider, course, rideTime, efforts, terrainFor, trouble, place,
     withLaps, canLap, fillWithClimbs, lapsForWorkout, plan, toRoute, alike, IF, kph };
 })();

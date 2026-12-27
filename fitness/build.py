@@ -896,7 +896,7 @@ def route_page() -> str:
     """The route planner: no data in it either; it reads what ride mode keeps on the phone, or a #z= link."""
     page = (SITE_DIR / "route.html").read_text()
     for token, name in (("/*__COMMON__*/", "common.js"), ("/*__STYLE__*/", "style.css"), ("/*__ROUTE_STYLE__*/", "route.css"),
-                        ("/*__RIDE_CORE__*/", "ride-core.js"), ("/*__ROUTE_CORE__*/", "route-core.js"), ("/*__ROUTE_APP__*/", "route.js")):
+                        ("/*__RIDE_CORE__*/", "ride-core.js"), ("/*__DIRT_CORE__*/", "dirt-core.js"), ("/*__ROUTE_CORE__*/", "route-core.js"), ("/*__ROUTE_APP__*/", "route.js")):
         page = page.replace(token, (SITE_DIR / name).read_text())
     return csp(page)
 
