@@ -16,9 +16,13 @@ New arrivals: the artist page gives a release's year and no date, so a single ou
 January and waited its turn behind it. The cache remembers what each act's page held (`known`): a release that was
 not there at the last look has just come out, and carries that day as `arrived`.
 
+Whose page it is: a name is shared, so a page is taken only once it holds a song the station knows the act by, or is
+the page of whoever made one (identity.py); `proofs_per_run` of the pages found by name are still checked a run.
+
 The client is the region-pinned one from resolve.ytmusic, so an artist is judged where the playlists are listened
 to. data/cache/ytmusic_artists.json (schema CACHE_VERSION): {"ids": {name: browseId | {"miss": date}}, "cursor": n,
-"known": {name: {"at": last look, "ids": {release browseId: day it arrived | ""}}}};
+"known": {name: {"at": last look, "ids": {release browseId: day it arrived | ""}}}, "proof": {name: the song that
+proved the page | "" when none could}};
 a miss is retried after util.NEGATIVE_CACHE_DAYS.
 """
 from __future__ import annotations
@@ -26,6 +30,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
+from .. import identity
 from ..models import Item
 from ..profile import ranked_artists
 from ..resolve import ytmusic
@@ -85,8 +90,27 @@ def plan(cfg: dict, profile: dict, cursor: int) -> tuple[list[dict], list[dict],
     return first, (rest + rest)[start:start + min(int(scfg.get("top_artists", 150)), len(rest))], len(rest)     # never the same artist twice in a run
 
 
-def _look(yt, name: str, row) -> tuple[object, dict | None]:
-    """One act: (its row for the id cache, its artist page or None)."""
+def _proof(yt, name: str, page: dict, bid: str, songs: list[str]) -> tuple[str | None, str]:
+    """(whose page this act's is, the song that says so): this one when it lists a song the station knows the act by, else
+    the page of whoever made one of them, None when enough were asked for and nobody did."""
+    from ..editions import edition_of
+    core = lambda t: norm(edition_of(t)["core"])   # noqa: E731
+    mine = {core(s): s for s in songs}
+    for section in ("songs", "singles", "albums"):
+        for r in ((page.get(section) or {}).get("results") or []):
+            if (hit := mine.get(core(r.get("title")))) is not None:
+                return bid, hit
+    for song in songs[:identity.ASK]:
+        for r in yt.search(f"{name} {song}", filter="songs", limit=5):
+            act = next((a for a in r.get("artists") or [] if norm(a.get("name")) == norm(name) and a.get("id")), None)
+            if act and core(r.get("title")) == core(song):
+                return act["id"], song
+    return (None if len(songs) >= identity.ENOUGH else bid), ""
+
+
+def _look(yt, name: str, row, songs: list[str] | None = None) -> tuple[object, dict | None, str | None]:
+    """One act: (its row for the id cache, its artist page or None, the song that proved the page; None when not asked).
+    With `songs`, a page that is another act's is replaced by the act's own."""
     bid = row if isinstance(row, str) and row else None
     if bid is None and (row is None or miss_expired(row)):
         try:
@@ -97,12 +121,20 @@ def _look(yt, name: str, row) -> tuple[object, dict | None]:
             log.debug("ytmusic artist search %s: %s", name, exc)
         row = bid or miss_row()
     if not bid:
-        return row, None
+        return row, None, None
+    proof = None
     try:
-        return row, yt.get_artist(bid)
+        page = yt.get_artist(bid)
+        if songs:
+            right, proof = _proof(yt, name, page, bid, songs)
+            if right is None:
+                return miss_row(), None, proof
+            if right != bid:
+                row, page = right, yt.get_artist(right)
+        return row, page, proof
     except Exception as exc:  # noqa: BLE001
         log.debug("ytmusic get_artist %s: %s", name, exc)
-        return row, None
+        return row, None, None
 
 
 def _releases(name: str, page: dict, known: dict, since_year: int, today: date, look_days: int) -> list[Item]:
@@ -156,6 +188,9 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
     since_year = today.year - backfill_years(cfg)
     look_days = int(scfg.get("arrival_days", 21) or 0)
     out: list[Item] = []
+    songs = identity.KnownSongs.load(profile)
+    proof: dict[str, str] = cache.setdefault("proof", {})
+    proofs, asked, moved = int(scfg.get("proofs_per_run", 800) or 0), 0, 0
     done = 0
     deadline = getattr(http, "deadline", None) if http is not None else None
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -164,8 +199,20 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
                 log.warning("ytmusic artists: time budget spent after %d of %d artists; the rest are next run's", done, len(batch))
                 break
             part = batch[done:done + workers * 5]
-            for e, (row, page) in zip(part, pool.map(lambda e: _look(yt, e["name"], ids.get(norm(e["name"]))), part), strict=True):
-                ids[norm(e["name"])] = row
+            ask = {}
+            for e in part:
+                n = norm(e["name"])
+                if n not in proof and len(ask) + asked < proofs:
+                    ask[n] = songs.of(e["name"])
+            asked += len(ask)
+            for e, (row, page, by) in zip(part, pool.map(lambda e: _look(yt, e["name"], ids.get(norm(e["name"])), ask.get(norm(e["name"]))), part), strict=True):  # noqa: B023
+                n = norm(e["name"])
+                if by is not None or (n in ask and not ask[n] and page):
+                    proof[n] = by or ""
+                if ids.get(n) and ids[n] != row:        # another page: what the old one held says nothing about this one
+                    known.pop(n, None)
+                    moved += 1
+                ids[n] = row
                 if page:
                     out.extend(_releases(e["name"], page, known, since_year, today, look_days))
             done += len(part)
@@ -173,6 +220,8 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
         cache["cursor"] = (start + max(0, done - len(first))) % rest    # only what was actually checked; the rest comes round next run
     write_versioned(CACHE, CACHE_VERSION, cache)
     fresh = sum(1 for i in out if i.arrived == today)
+    if asked:
+        log.info("ytmusic artists: %d pages checked against the songs the station knows the act by; %d were another act's", asked, moved)
     log.info("ytmusic artists: %d of %d checked (%d on every run, %d of the other %d; cursor %d), %d releases, %d new since the last look",
              done, len(batch), min(done, len(first)), max(0, done - len(first)), rest, cache.get("cursor", 0), len(out), fresh)
     return out

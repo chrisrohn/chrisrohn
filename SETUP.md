@@ -112,7 +112,7 @@ so the answer is consistent instead of depending on how a blog spelled the title
    registration year is kept as a weak hint.
 4. **Discogs** master-release year (masters represent the original issue; strong for disco/electronic). Needs a
    free Discogs account: Settings → Developers → *Generate new token*, saved as the `DISCOGS_TOKEN` repo secret.
-5. iTunes Search API, and the label's own "Released on" date on YouTube's audio track; then a release date the source
+5. iTunes Search API; then a release date the source
    itself states (Bandcamp, ListenBrainz, KEXP's album date) or the year YouTube Music's artist page states for a watched release; then the YouTube album year. Blog post
    and upload dates are only sightings and are never evidence; neither is a promo or a bootleg on MusicBrainz. A remix is
    looked up, matched and dated as that remix at every step, and by **find year** on the site.
@@ -368,10 +368,13 @@ session that the playlist's owner approved in that browser.
   than by stretching a date: with 60 relevant songs from the last two weeks it is 240 cards. A day that would fall
   under `min_cards` takes the best of what waits under the relevance bar; only under `floor_cards` do the shares give
   way, and the header line says so. The shortlist is the most relevant cards with the same shares, newest first.
+- **An act is its songs, not its name** (`discovery/identity.py`). The Deezer and YouTube Music watches take the page of
+  whoever made a song the station plays by the act; by name alone 4% of the acts checked on 2027-01-02 were watched on
+  somebody else's page (AIR, Kavinsky, Mason…). Where a store files several acts of one name together, a title in a
+  script the act never used and a page with five or more releases in a month are left out.
 - **Dates are official release dates** (`discovery/release_dates.py`): the earliest official release of that very
   recording, never the day a blog, a station or a playlist had it. Before the day is made, every song that may be
-  recent is asked for on Deezer (the earliest single, EP or album holding it) and YouTube Music (the label's own
-  "Released on" date on the audio track); MusicBrainz (official releases only: no promos or bootlegs), Discogs, Apple
+  recent is asked for on Deezer (the earliest single, EP or album holding it); MusicBrainz (official releases only: no promos or bootlegs), Discogs, Apple
   Music and the source's stated date join them. A single before its album counts as the single; stores a few days
   apart are settled by the majority; the year playlist is always the date's year. **A remix, a live take or another
   version is dated by its own release, never by its original's.** Two things overrule any catalogue: the station's

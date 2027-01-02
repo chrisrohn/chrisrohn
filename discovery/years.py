@@ -19,8 +19,7 @@ asks the catalogues for the earliest date that recording (or its ISRC) was ever 
 
 Every year found is kept as evidence; the earliest year from the most trusted tier wins. A blog-post or channel
 upload date is never a release date. Each answer's full date is kept beside its year (entry["dates"]), and
-release_dates.py settles the day from them; what its scan learned (Deezer, and the label's "Released on" date on
-YouTube's audio track) joins the evidence here. A year after the one the station first played the song in is wrong
+release_dates.py settles the day from them; what its scan of Deezer learned joins the evidence here. A year after the one the station first played the song in is wrong
 whoever states it, and an ISRC assigned ISRC_LAG years earlier keeps a verdict from moving anything unattended.
 
 Only official releases date a song on MusicBrainz: a promo, a bootleg, a pseudo-release (a transliterated tracklist)
@@ -45,7 +44,7 @@ from datetime import date
 
 from .editions import YEAR_FREE, edition_of, same_recording
 from .models import Item
-from .release_dates import ISRC_LAG, latest_possible, load_scan, youtube_dates
+from .release_dates import ISRC_LAG, latest_possible, load_scan
 from .util import CACHE_DIR, Deadline, earliest_iso, format_title, iso_date, item_key, log, norm, read_json, split_artists, write_json
 
 YEAR_CACHE = CACHE_DIR / "years.json"
@@ -74,11 +73,11 @@ _ISRC_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}(\d{2})\d{5}$")
 
 # evidence tiers: 3 = recording-level catalogue fact, 2 = store/source date, 1 = weak hint
 TRUST = {"musicbrainz": 3, "musicbrainz-search": 3, "musicbrainz-isrc": 3, "discogs": 3,
-         "deezer": 2, "itunes": 2, "youtube-released": 2, "anniversary": 2, "release-date": 2, "ytmusic-year": 2, "isrc": 1, "youtube": 1, "ytmusic-date": 1}
+         "deezer": 2, "itunes": 2, "anniversary": 2, "release-date": 2, "ytmusic-year": 2, "isrc": 1, "youtube": 1, "ytmusic-date": 1}
 LABEL = {"musicbrainz": "MusicBrainz recording", "musicbrainz-search": "MusicBrainz search", "musicbrainz-isrc": "MusicBrainz via ISRC",
          "discogs": "Discogs master", "deezer": "Deezer", "itunes": "Apple Music", "release-date": "source release date",
          "ytmusic-year": "YouTube Music release year", "isrc": "ISRC registration year", "youtube": "YouTube album",
-         "youtube-released": "label's release date on YouTube", "ytmusic-date": "YouTube Music release date",
+         "ytmusic-date": "YouTube Music release date",
          "anniversary": "anniversary edition"}
 _UGC = "MUSIC_VIDEO_TYPE_UGC"   # a fan upload: its date says when it was uploaded, never when the song came out
 
@@ -140,7 +139,7 @@ _VERSION_WORDS = (r"re-?master(?:ed)?|re-?issue|re-?release|anniversary|deluxe|e
 _VERSION_GROUP_RE = re.compile(r"\s*[\(\[][^\(\)\[\]]*\b(?:" + _VERSION_WORDS + r")[^\(\)\[\]]*[\)\]]", re.I)
 _VERSION_DASH_RE = re.compile(r"\s+[-–—]\s+[^-–—]*\b(?:" + _VERSION_WORDS + r")\b[^-–—]*$", re.I)
 # dates that describe the product in hand (the reissue), not the song
-_PRODUCT = {"youtube-released", "release-date", "ytmusic-year", "youtube", "ytmusic-date", "isrc"}
+_PRODUCT = {"release-date", "ytmusic-year", "youtube", "ytmusic-date", "isrc"}
 
 
 @dataclass
@@ -514,10 +513,20 @@ def with_scan(found: dict[str, int], row: dict | None) -> dict[str, int]:
 
 # ---------------------------------------------------------------- 7. YouTube Music's own release date (fallback)
 def ytmusic_release_date(yt, video_id: str) -> str | None:
-    """The date YouTube Music gives an upload, as YYYY-MM-DD, or None: the label's own release date when the audio
-    track's description states one, else the day it was published."""
-    d = youtube_dates(yt, video_id)
-    return d.get("youtube-released") or d.get("ytmusic-date")
+    """The release date YouTube Music states for an upload (the song page's date: for the audio track the release
+    date of the record, for an official video its publish date), as YYYY-MM-DD, or None."""
+    try:
+        song = yt.get_song(video_id)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("ytmusic song %s failed: %s", video_id, exc)
+        return None
+    micro = ((song or {}).get("microformat") or {}).get("microformatDataRenderer") or {}
+    for key in ("publishDate", "uploadDate"):
+        d = str(micro.get(key) or "")[:10]
+        y = year_of(d)
+        if y and y > 1970:          # "1969-12-31" / "1970-01-01" is YouTube's "no date" (the Unix epoch), never a release
+            return d
+    return None
 
 
 def unsure(found: dict[str, int], it: Item) -> bool:

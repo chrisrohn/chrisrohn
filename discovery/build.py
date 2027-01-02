@@ -35,7 +35,7 @@ import hashlib
 import html
 from datetime import date, timedelta
 
-from . import carryover, new_releases, newcomers, recency, release_dates
+from . import carryover, identity, new_releases, newcomers, recency, release_dates
 from . import model as keep_model
 from .history import StationHistory
 from .learn import learn_from_history, load_ratings, merge_ratings, public_summary, wrong_videos
@@ -90,7 +90,8 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     if budget_minutes is not None:
         src_minutes = min(src_minutes or budget_minutes, budget_minutes / 2)
     raw = [i.normalize_credit() for i in run_sources(cfg, profile, http, Deadline(src_minutes))]
-    items = dedupe(raw)
+    known = identity.KnownSongs.load(profile)
+    items = identity.strangers(dedupe(raw), known)
     _clean_tags(items, profile)
     log.info("%d raw sightings → %d unique items", len(raw), len(items))
 
@@ -190,7 +191,7 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     items = score_items(items, profile, cfg)
     # the cards you did not get to on earlier days (carryover.py): still unrated, still not in a playlist, re-scored
     # against today's profile, so they compete with today's sightings for the places
-    carried = _carried(cfg, items, profile, ratings, saved, saved_videos)
+    carried = identity.strangers(_carried(cfg, items, profile, ratings, saved, saved_videos), known)
     if carried:
         items = sorted(items + carried, key=lambda i: (-i.score, i.artist_norm))
     # every date and year before anything is chosen: the day is shared out and ordered by them

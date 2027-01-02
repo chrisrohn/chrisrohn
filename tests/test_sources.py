@@ -117,7 +117,7 @@ def test_deezer_negative_cache_migrates_and_expires(sandbox):
     out = deezer.fetch(cfg, PROFILE, Recorder(route))
     assert [i.title for i in out] == ["New EP"] and searched == []       # the hit survived the migration; the fresh miss is not retried
     stored = util.read_json(deezer.ID_CACHE, {})
-    assert stored["v"] == deezer.ID_CACHE_VERSION and stored["jungle"] == 11 and stored["roosevelt"] == {"miss": TODAY.isoformat()}
+    assert stored["v"] == deezer.ID_CACHE_VERSION and stored["jungle"] == {"id": 11, "by": ""} and stored["roosevelt"] == {"miss": TODAY.isoformat()}
 
     stored["roosevelt"] = {"miss": (TODAY - timedelta(days=40)).isoformat()}
     util.write_json(deezer.ID_CACHE, stored, compact=True)
@@ -144,10 +144,10 @@ def test_deezer_waits_out_its_quota_and_drops_a_dead_id(sandbox, monkeypatch):
         assert kind != "search" or kw["params"]["q"] == "Jungle"
         return {"data": [{"name": "Jungle", "id": 1}]} if kind == "search" else {"data": [{"title": "New EP", "record_type": "ep", "release_date": TODAY.isoformat(), "id": 5}]}
 
-    util.write_versioned(deezer.ID_CACHE, deezer.ID_CACHE_VERSION, {"roosevelt": 2})
+    util.write_versioned(deezer.ID_CACHE, deezer.ID_CACHE_VERSION, {"roosevelt": {"id": 2, "by": "x"}})
     cfg = _cfg(); cfg["sources"]["deezer"].update(editorial_genres=[], kinds=["direct"])
     assert [(i.artist, i.title) for i in deezer.fetch(cfg, PROFILE, Recorder(route))] == [("Jungle", "New EP")]
-    assert util.read_versioned(deezer.ID_CACHE, deezer.ID_CACHE_VERSION, {}) == {"roosevelt": 2, "jungle": 1}
+    assert util.read_versioned(deezer.ID_CACHE, deezer.ID_CACHE_VERSION, {}) == {"roosevelt": {"id": 2, "by": "x"}, "jungle": {"id": 1, "by": ""}}
     assert waits == [deezer.QUOTA_WAIT] * 2
 
 

@@ -10,8 +10,8 @@ Who is asked, and what each date is worth:
     and DJ mixes do not count). The reference for anything a few weeks old; its volunteers lag on this week's music.
   * Deezer: the earliest album, EP or single holding the track. Same-day for new music, and it gives the ISRC.
   * Apple Music: the track's own release date (the full chain in years.py asks it).
-  * YouTube Music: "Released on: YYYY-MM-DD" in the audio track's description, which is the *original release date* of
-    the label's own delivery. The upload's publish date is only a weak hint and never makes a song new by itself.
+  * YouTube Music states no release date that can be read without its API (asked 580 times on 2027-01-02, answered none);
+    the day an upload was published, where it gives one, is a weak hint and never makes a song new by itself.
   * the sources that found the song (ListenBrainz, Bandcamp, KEXP, Apple's charts…), when they state a release date.
 
 How they are settled (`settle`):
@@ -39,7 +39,7 @@ from . import util
 from .models import Item
 from .util import Deadline, earliest_iso, iso_start, log, read_versioned, write_versioned
 
-SCAN_FILE = "release_dates.json"      # data/cache: {"rows": {key: {"at", "seen", "dates": {source: iso}, "isrc", "video"}}}
+SCAN_FILE = "release_dates.json"      # data/cache: {"rows": {key: {"at", "seen", "dates": {source: iso}, "isrc"}}}
 SCAN_VERSION = 1
 AGREE_DAYS = 14         # dates this close describe one release (a store's own day, a time zone, a region)
 PLAYED_GRACE = 45       # a promo or an early play this many days ahead of the release does not contradict its date
@@ -48,12 +48,11 @@ ARCHIVE_YEARS = 5       # "(1977 Alternate Version)" released in 2026: a first r
 RETRY_DAYS = 3          # a song nobody had a day for is asked again after this
 # whose word a date is: two sources of one family agreeing is one catalogue asked twice
 FAMILY = {"musicbrainz": "musicbrainz", "musicbrainz-search": "musicbrainz", "musicbrainz-isrc": "musicbrainz", "listenbrainz": "musicbrainz",
-          "deezer": "deezer", "itunes": "apple", "apple": "apple", "youtube-released": "youtube", "ytmusic-date": "youtube"}
+          "deezer": "deezer", "itunes": "apple", "apple": "apple", "ytmusic-date": "youtube"}
 ORDER = ("musicbrainz", "youtube", "apple", "deezer")      # on a tie, whose day is taken
 WEAK = {"ytmusic-date"}
 NAME = {"musicbrainz": "MusicBrainz", "youtube": "YouTube Music", "apple": "Apple Music", "deezer": "Deezer", "bandcamp": "Bandcamp", "radio": "KEXP", "spotify": "Spotify"}
 _RECORDED = re.compile(r"[\(\[][^\)\]]*\b((?:19|20)\d{2})\b[^\)\]]*[\)\]]")
-_RELEASED_ON = re.compile(r"\bReleased on:\s*(\d{4}-\d{2}-\d{2})")
 
 
 def family(source: str) -> str:
@@ -95,27 +94,6 @@ def _save_scan(rows: dict[str, dict], cfg: dict) -> None:
     write_versioned(util.CACHE_DIR / SCAN_FILE, SCAN_VERSION, {"rows": prune_cache(rows, date.today(), keep)})
 
 
-def youtube_dates(yt, video_id: str) -> dict[str, str]:
-    """What YouTube Music states for an audio track: the label's original release date when the description carries it
-    ("youtube-released"), and the day the upload was published ("ytmusic-date", a weak hint)."""
-    try:
-        song = yt.get_song(video_id) or {}
-    except Exception as exc:  # noqa: BLE001
-        log.debug("ytmusic song %s failed: %s", video_id, exc)
-        return {}
-    micro = (song.get("microformat") or {}).get("microformatDataRenderer") or {}
-    out: dict[str, str] = {}
-    m = _RELEASED_ON.search(f"{micro.get('description') or ''}\n{(song.get('videoDetails') or {}).get('shortDescription') or ''}")
-    if m and iso_start(m.group(1)) and m.group(1) > "1900":
-        out["youtube-released"] = m.group(1)
-    for k in ("publishDate", "uploadDate"):
-        d = str(micro.get(k) or "")[:10]
-        if iso_start(d) and d > "1970-01-02":        # the Unix epoch is YouTube's "no date"
-            out["ytmusic-date"] = d
-            break
-    return out
-
-
 def may_be_recent(it: Item, entry: dict | None, today: date, days: int = 365) -> bool:
     """Could this song have come out in the last `days`? By the newest year anyone gives it; unknown means maybe."""
     since = (today - timedelta(days=days)).year
@@ -127,9 +105,9 @@ def may_be_recent(it: Item, entry: dict | None, today: date, days: int = 365) ->
     return not years or max(years) >= since
 
 
-def scan(items: list[Item], cfg: dict, http, deadline: Deadline | None = None, yt=None, today: date | None = None) -> int:
-    """Ask Deezer and YouTube Music for the day of every song here that may be recent and is not settled yet, a few at
-    a time (neither costs API quota), newest sightings first as given. Remembered in data/cache/release_dates.json."""
+def scan(items: list[Item], cfg: dict, http, deadline: Deadline | None = None, today: date | None = None) -> int:
+    """Ask Deezer for the day of every song here that may be recent and is not settled yet, a few at a time, in the order
+    given. Remembered in data/cache/release_dates.json."""
     from . import years
     today = today or date.today()
     deadline = deadline or Deadline(None)
@@ -144,28 +122,16 @@ def scan(items: list[Item], cfg: dict, http, deadline: Deadline | None = None, y
             row["seen"] = today_s
         if it.kind != "track" or not may_be_recent(it, entries.get(it.key), today):
             continue
-        vid = (it.youtube or {}).get("videoId")
         dated = row and any(len(d) == 10 for s, d in row["dates"].items() if s not in WEAK)
-        if row and row.get("video") == vid and (dated or row["at"] > retry):
+        if row and (dated or row["at"] > retry):
             continue
         todo.append(it)
     todo = todo[:cap]
-    client = yt
-    if todo and client is None and (cfg.get("resolve") or {}).get("youtube_music", True):
-        from .resolve import ytmusic
-        try:
-            client = ytmusic(cfg)
-        except Exception as exc:  # noqa: BLE001 — no client, no "Released on": Deezer alone still dates most songs
-            log.warning("release dates: YouTube Music is not available (%s)", exc)
 
     def ask(it: Item) -> dict:
         title = years.lookup_title(it)
         when, isrc = years.deezer_lookup(http, it.artist, title)
-        vid = (it.youtube or {}).get("videoId")
-        dates = {"deezer": when} if when else {}
-        if client and vid and (it.youtube or {}).get("videoType") == "MUSIC_VIDEO_TYPE_ATV":     # a video's dates are the video's
-            dates.update(youtube_dates(client, vid))
-        return {"at": today_s, "seen": today_s, "dates": dates, "isrc": isrc, "video": vid}
+        return {"at": today_s, "seen": today_s, "dates": {"deezer": when} if when else {}, "isrc": isrc}
 
     done = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -177,7 +143,7 @@ def scan(items: list[Item], cfg: dict, http, deadline: Deadline | None = None, y
                 rows[it.key] = row
                 done += 1
     _save_scan(rows, cfg)
-    log.info("release dates: %d songs asked for their day (Deezer, YouTube Music), %d left for the next run; %d remembered", done, len(todo) - done, len(rows))
+    log.info("release dates: %d songs asked for their day, %d left for the next run; %d remembered", done, len(todo) - done, len(rows))
     return done
 
 

@@ -7,8 +7,10 @@
   * editorial new releases by genre               → GET /editorial/{genre_id}/releases
     (compilations and sped-up / slowed / nightcore / karaoke / tribute / 8-bit knock-offs are skipped)
 
-Artist ids are cached in data/cache/deezer_artists.json (schema ID_CACHE_VERSION): name → id, or {"miss": date} for a
-name Deezer did not know, retried after util.NEGATIVE_CACHE_DAYS. The artists are asked `workers` at a time, inside
+An act is found by a song of its own, not by its name alone (identity.py): the page of whoever made the song the station
+plays. Ids are cached in data/cache/deezer_artists.json (schema ID_CACHE_VERSION): name → {"id", "by": the song that
+proved it, "" when there was none to ask for}, or {"miss": date} for an act Deezer does not have, retried after
+util.NEGATIVE_CACHE_DAYS. The artists are asked `workers` at a time, inside
 Deezer's limit of 50 requests in 5 seconds; over it Deezer answers 200 with an error in the body, which is waited out
 (`_get`) and never taken for "no such artist" or "no albums". Look-back: `sources.deezer.days`, else
 listenbrainz_fresh.days, else 10 — for the editorial feeds; the artists' albums reach back to `backfill.years`
@@ -22,24 +24,27 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from typing import Any
 
+from .. import identity
+from ..editions import same_recording
 from ..models import Item
 from ..profile import ranked_artists
 from ..util import CACHE_DIR, Http, backfill_since, log, miss_expired, miss_row, norm, parse_date, read_versioned, source_days, write_versioned
 
 API = "https://api.deezer.com"
 ID_CACHE = CACHE_DIR / "deezer_artists.json"
-ID_CACHE_VERSION = 2   # 1: name → id | null (a miss cached for good); 2: misses are {"miss": date}
+ID_CACHE_VERSION = 3   # 1: name → id | null (a miss cached for good); 2: misses are {"miss": date}; 3: {"id", "by"}, an id without "by" is unproved
 QUOTA_WAIT = 5.0       # seconds: the window Deezer counts requests in
 BUSY = (4, 700)        # its error codes for "over the quota" and "service busy"; any other is final (an id that is gone)
 KNOCKOFF = re.compile(r"sped.?up|slowed|nightcore|karaoke|tribute|8.?bit", re.I)
 
 
 def _migrate_ids(data: dict, old: int) -> dict | None:
-    """v1 → v2: keep every id, turn a null (a miss cached for good) into a dated miss so it is retried in a month."""
-    if old != 1:
+    """v1, v2 → v3: keep every id as unproved (found by name), so it is checked against the act's songs on its next turn;
+    a null (v1: a miss cached for good) becomes a dated miss, retried in a month."""
+    if old not in (1, 2):
         return None
     today = date.today()
-    return {k: (v if v else miss_row(today)) for k, v in data.items()}
+    return {k: ({"id": v} if isinstance(v, int) else v if v else miss_row(today)) for k, v in data.items()}
 
 
 def _get(http: Http, url: str, params: dict) -> dict[str, Any]:
@@ -57,24 +62,32 @@ def _get(http: Http, url: str, params: dict) -> dict[str, Any]:
     return data
 
 
-def _artist_id(http: Http, name: str, cache: dict) -> int | None:
+def _by_song(http: Http, name: str, songs: list[str]) -> tuple[int | None, str, int]:
+    """(the page of the act that made one of `songs`, that song, how many were asked for)."""
     n = norm(name)
-    row = cache.get(n)
-    if isinstance(row, int) and not isinstance(row, bool):
-        return row
-    if row is not None and not miss_expired(row):
+    for k, song in enumerate(songs[:identity.ASK], 1):
+        for tr in _get(http, f"{API}/search", {"q": f"{name} {song}", "limit": 10}).get("data") or []:
+            act = tr.get("artist") or {}
+            if norm(act.get("name")) == n and same_recording(tr.get("title"), song):
+                return act.get("id"), song, k
+    return None, "", min(len(songs), identity.ASK)
+
+
+def _artist_id(http: Http, name: str, cache: dict, songs: list[str] | None = None) -> int | None:
+    n = norm(name)
+    row = cache.get(n) or {}
+    if row.get("id") and "by" in row:
+        return row["id"]
+    if row and not row.get("id") and not miss_expired(row):
         return None
     try:
-        data = _get(http, f"{API}/search/artist", {"q": name, "limit": 3})
+        aid, song, asked = _by_song(http, name, songs or [])
+        if not aid and asked < identity.ENOUGH:        # nothing, or too little, to go by: the name has to do
+            aid = row.get("id") or next((a.get("id") for a in _get(http, f"{API}/search/artist", {"q": name, "limit": 3}).get("data") or [] if norm(a.get("name")) == n), None)
     except Exception as exc:  # noqa: BLE001
         log.debug("deezer search %s: %s", name, exc)
-        return None
-    aid = None
-    for a in data.get("data") or []:
-        if norm(a.get("name")) == n:
-            aid = a.get("id")
-            break
-    cache[n] = aid if aid else miss_row()
+        return row.get("id")
+    cache[n] = {"id": aid, "by": song} if aid else miss_row()
     return aid
 
 
@@ -90,7 +103,7 @@ def _albums(http: Http, aid: int, artist_name: str, since: date, tags: list[str]
         if not rd or rd < since:
             continue
         rt = (al.get("record_type") or "").lower()
-        if rt == "compile":
+        if rt == "compile" or KNOCKOFF.search(al.get("title") or ""):
             continue
         out.append(Item(
             artist=artist_name,
@@ -113,6 +126,7 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
     since = date.today() - timedelta(days=days)
     artists_since = min(since, backfill_since(cfg) or since)   # the artists' albums may reach back into the backfill window
     cache = read_versioned(ID_CACHE, ID_CACHE_VERSION, {}, migrate=_migrate_ids)
+    known = identity.KnownSongs.load(profile)
     out: list[Item] = []
 
     ranked = ranked_artists(profile, scfg.get("kinds") or ("direct",), int(scfg.get("top_artists", 150)))
@@ -135,7 +149,7 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
             part = ranked[done:done + workers * 5]
             done += len(part)
             todo: list[tuple[int, str]] = []
-            for e, aid in zip(part, pool.map(lambda e: _artist_id(http, e["name"], cache), part), strict=True):
+            for e, aid in zip(part, pool.map(lambda e: _artist_id(http, e["name"], cache, known.of(e["name"])), part), strict=True):
                 if aid and aid not in seen_ids:
                     seen_ids.add(aid)
                     todo.append((aid, e["name"]))
@@ -154,7 +168,7 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
                 if not rid or rid in seen_ids:
                     continue
                 seen_ids.add(rid)
-                cache.setdefault(norm(ra.get("name")), rid)
+                cache.setdefault(norm(ra.get("name")), {"id": rid})
                 out.extend(_albums(http, rid, ra.get("name") or "", artists_since, [], "deezer-related"))
 
     for gid in scfg.get("editorial_genres") or []:

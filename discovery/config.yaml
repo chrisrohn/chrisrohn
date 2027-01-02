@@ -258,6 +258,7 @@ sources:
     kept_days: 120
     top_artists: 350          # the rest of the pool checked per run, rotating so everyone comes round within a week
     workers: 4                # artist pages asked for at a time (about 0.3 s each)
+    proofs_per_run: 800       # pages found by name that are checked against the act's own songs a run (discovery/identity.py), until all are
     arrival_days: 21          # a release missing from the act's page at a look this recent has just come out (`arrived`)
     pool: 4000                # the strongest N profile artists of the kinds below, by affinity: the acts the station plays, its whole history included
     # similar acts were kept 9% of the time (3% when the station had never played them): their releases are left to the tags
@@ -453,7 +454,7 @@ model:
 # Of the whole feed: at least 25% out in the last two weeks, 50% in the last three months (those two weeks included),
 # 65% in the last year; the rest from any time, most of it from the last three years. Newest release at the top. The
 # dates are official release dates: the earliest official release of that very recording (a remix's own, never its
-# original's), cross-checked between MusicBrainz, Deezer, Apple Music and the label's date on YouTube's audio track —
+# original's), cross-checked between MusicBrainz, Deezer and Apple Music —
 # never the day a blog or a station had it. A song nobody can date waits. The shares are kept by sizing the day: with
 # 60 relevant songs from the last two weeks it is 240 cards.
 recency:
@@ -467,8 +468,8 @@ recency:
   min_cards: 120           # a shorter day brings in what is under the relevance bar (`quality`), the best of it first
   floor_cards: 40          # below this the shares give way rather than the feed, and the site says so
   candidates: 500          # places in the YouTube lookups kept for releases of the last three months
-  # The day scan: Deezer and YouTube Music asked for the exact day of every song that may be recent, before the day is
-  # made (data/cache/release_dates.json remembers it; no API quota).
+  # The day scan: Deezer asked for the exact day of every song that may be recent, before the day is made
+  # (data/cache/release_dates.json remembers it).
   scans_per_run: 900
   scan_share: 0.5          # of the time left after the YouTube lookups; the full year lookups get the rest
   workers: 4
