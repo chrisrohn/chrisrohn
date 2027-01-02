@@ -112,7 +112,7 @@ def test_a_remix_a_past_night_misfiled_goes_back_to_its_own_year(box, monkeypatc
     assert [r["videoId"] for r in yt.pl["PL21"]] == ["s1"] and yt.pl["PL19"] == []
 
 
-def test_a_year_mark_holds_until_the_curator_withdraws_it_for_that_take(box):  # noqa: F811
+def test_a_mark_holds_until_the_curator_retires_it(box):  # noqa: F811
     title, key = "Awake (Com Truise Remix)", item_key("Tycho", "Awake")
     pl = {"PL19": [row("i1", "a", "Awake", "Tycho - Topic"), row("i2", "r", title, "Tycho - Topic", added="2022-01-01T00:00:00Z")], "PL20": [], "PL21": []}
     f = {"a": facts("Awake", "Tycho - Topic"), "r": facts(title, "Tycho - Topic")}
@@ -121,9 +121,11 @@ def test_a_year_mark_holds_until_the_curator_withdraws_it_for_that_take(box):  #
     yt = FakeYT(pl, f)
     cleanup.run(_cfg(), yt=yt)
     assert not yt.log
-    write_json(cleanup.REOPENED_PATH, {"takes": [f"{key}|remix:com truise"]})
+    write_json(cleanup.RETIRED_PATH, {"marks": [f"{key}|yearok"]})
     cleanup.run(_cfg(), yt=yt, force=True)
-    assert [r["videoId"] for r in yt.pl["PL21"]] == ["r"] and [r["videoId"] for r in yt.pl["PL19"]] == ["a"]          # the original keeps its mark
+    assert [r["videoId"] for r in yt.pl["PL21"]] == ["r"] and [r["videoId"] for r in yt.pl["PL19"]] == ["a"]          # judged on the evidence again
+    write_json(cleanup.RATINGS_PATH, {"cleanup": {"holds": [f"{key}|yearok", f"{key}|keep"]}})
+    assert cleanup.load_holds() == {f"{key}|keep"}                                                                    # a mark made since counts
 
 
 def test_what_the_curator_put_back_is_theirs(box):  # noqa: F811

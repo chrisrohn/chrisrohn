@@ -249,7 +249,8 @@ embeds on the site, not deleted / private / age-restricted), and then, song by s
   lengths both stay, rows that name no act are left alone, and a copy you put back by hand is yours.
 
 **Nothing waits for you.** What the job is not sure of stays as it is, is listed on the tab with the reason, and is looked
-up again by itself (`cleanup.doubt_recheck_days`, 30); the buttons there are for overruling it.
+up again by itself (`cleanup.doubt_recheck_days`, 30); the buttons there are for overruling it. Marks made before 2027-01-02 no longer shield a song (`data/cleanup_retired_marks.json`): everything was
+put up for judgement again that day; marks made since are honoured.
 
 Every write is the kept copy added first, then the other copies removed by the playlist item id read that night; each
 is logged with its reasons in `data/cleanup_log.json`, the touched playlists are read again to confirm it took (an addition that did not is made again), and the

@@ -18,7 +18,7 @@ def box(tmp_path, monkeypatch):
     site.mkdir(parents=True)
     for mod, name, path in [(cleanup, "STATE_PATH", data / "cleanup_state.json"), (cleanup, "LEDGER_PATH", data / "cleanup_log.json"),
                             (cleanup, "REPORT_PATH", site / "cleanup.json"), (cleanup, "PROFILE_PATH", data / "profile.json"),
-                            (cleanup, "RATINGS_PATH", data / "ratings.json"), (cleanup, "REOPENED_PATH", data / "cleanup_reopened.json"), (cleanup, "COUNTERPARTS", data / "cache" / "counterparts.json"),
+                            (cleanup, "RATINGS_PATH", data / "ratings.json"), (cleanup, "RETIRED_PATH", data / "cleanup_retired_marks.json"), (cleanup, "COUNTERPARTS", data / "cache" / "counterparts.json"),
                             (cleanup, "SITE_DATA_DIR", site), (Y, "YEAR_CACHE", data / "cache" / "years.json"),
                             (unavailable, "CACHE", data / "cache" / "counterparts.json"), (unavailable, "REPORT", site / "unavailable.json"),
                             (util, "SITE_DATA_DIR", site)]:

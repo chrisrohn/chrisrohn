@@ -65,7 +65,7 @@ LEDGER_PATH = DATA_DIR / "cleanup_log.json"
 REPORT_PATH = SITE_DATA_DIR / "cleanup.json"
 PROFILE_PATH = DATA_DIR / "profile.json"
 RATINGS_PATH = DATA_DIR / "ratings.json"
-REOPENED_PATH = DATA_DIR / "cleanup_reopened.json"
+RETIRED_PATH = DATA_DIR / "cleanup_retired_marks.json"
 COUNTERPARTS = CACHE_DIR / "counterparts.json"
 ATV = "MUSIC_VIDEO_TYPE_ATV"
 OFFICIAL_TYPES = {ATV, "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"}
@@ -684,12 +684,9 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
     plan: Plan = ctx["plan"]
     fixes, reviews = [], []
     keep_all = any(f"{k}|keep" in held for k in song.keys)
-    marked = any(f"{k}|yearok" in held for k in song.keys)
+    year_ok = any(f"{k}|yearok" in held for k in song.keys)
     floor = int(ctx.get("first_year") or FIRST_YEAR)
     for take, copies in song.takes().items():
-        # the mark is the song's, and was given for all its takes at once: a take the curator has since asked to have moved
-        # is judged like any other
-        year_ok = marked and not any(f"{k}|{take}" in ctx.get("reopened", ()) for k in song.keys)
         past: History = ctx.get("past") or History()
         if any(past.put_back(c) for c in copies):
             plan.waiting["put back by you: left alone"] += 1
@@ -1082,20 +1079,21 @@ def load_holds() -> set[str]:
     "<song>|yearok" the year is right as filed, "unavkeep:<playlist>:<video>" keep this row (the video, or a track
     that will not play). The site's older marks ("|ok", "unav:…") are not decisions: the browser's auto-clean wrote
     most of them by itself — every original + radio edit marked fine (2,062 on 2026-11-30), every swap noted (6,315) —
-    so they are left out, or they would keep exactly the radio edits the rules remove."""
+    so they are left out, or they would keep exactly the radio edits the rules remove.
+
+    Marks made before 2027-01-02 are retired (data/cleanup_retired_marks.json): they answered questions the job asked on
+    one catalogue's word, and the curator asked for everything to be audited whatever was marked. A mark made since counts."""
     data = read_json(RATINGS_PATH, {}) or {}
     marks = ((data.get("cleanup") or {}).get("holds") or []) if isinstance(data, dict) else []
+    retired = set((read_json(RETIRED_PATH, {}) or {}).get("marks") or [])
     holds = {m for m in marks if isinstance(m, str) and HOLD_RE.match(m)}
+    if holds & retired:
+        log.info("cleanup: %d marks from before the audit no longer shield a song", len(holds & retired))
+    marks = [m for m in marks if m not in retired]
+    holds -= retired
     if len(holds) < len(marks):
         log.info("cleanup: %d curator holds; %d older automatic marks ignored", len(holds), len(marks) - len(holds))
     return holds
-
-
-def load_reopened() -> set[str]:
-    """Takes ("<song>|<take>") whose "the year is right" mark the curator has withdrawn: on 2027-01-02 they asked for the
-    remixes filed at their original's year to be moved, and most carried that mark from when the job still asked."""
-    data = read_json(REOPENED_PATH, {}) or {}
-    return {str(t) for t in data.get("takes") or []} if isinstance(data, dict) else set()
 
 
 def audit_rows() -> list[dict]:
@@ -1215,7 +1213,7 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
     looked = verify_years(songs, cache, cfg, http, Deadline(minutes), past) if minutes > 0 else 0
     if looked and hasattr(http, "save"):
         http.save()
-    ctx = {"holds": holds, "playlists": playlists, "cache": cache, "audio": {}, "replacements": {}, "first_year": first_year(cfg), "past": past, "reopened": load_reopened()}
+    ctx = {"holds": holds, "playlists": playlists, "cache": cache, "audio": {}, "replacements": {}, "first_year": first_year(cfg), "past": past}
     first = make_plan(songs, opts, ctx)
     audio, repl, searched = gather_candidates(first, reader, cfg, opts, deadline)
     plan = make_plan(songs, opts, {**ctx, "audio": audio, "replacements": repl, "searched": searched, "final": True})
