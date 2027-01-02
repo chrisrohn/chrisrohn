@@ -1,15 +1,14 @@
 """Assemble the daily feed: run sources → merge → score → resolve → write site/data/feed.json + feed.xml + history.
 
-The list is built from the current timeframe first (`ranking.fresh_days`): releases and sightings dated within it,
-and undated releases from this year. The best older releases the artist-watch sources found (back to
-`backfill.years`) then join it: `backfill.min` of them every day they exist, and more up to `backfill.max` when the
-current timeframe leaves fewer than `backfill.target` unrated cards — each marked as backfill and filed into its
-own year. Nothing that ranks below the score floor is ever used to fill.
+The day is made by official release date (release_dates.py, recency.py): at least a quarter of it out in the last two
+weeks, half in the last three months, 65% in the last year, the rest from any time with the last three years first, and
+the newest release at the top. The day a blog or a station had a song is a sighting and never stands in for its release
+date; a song nobody can date waits. The candidates come from the current timeframe (`ranking.fresh_days`) and from the
+older releases the artist watch found (back to `backfill.years`), the releases of the last weeks first in line.
 
 Acts take turns (rotation.py): each act puts at most `rotation.per_artist` songs in a day, and once you have rated
 one of its songs the rest wait a cooldown scaled by how often you keep that act — so the places go to acts that have
-not had a turn lately instead of the same names day after day. A new release never waits, and a day that runs short
-of `rotation.min_cards` takes the best waiting songs back early.
+not had a turn lately instead of the same names day after day. A new release never waits.
 
 Every card plays: a song is a card only once it has its YouTube Music audio track (`resolve.is_audio`). A song with
 no match, a video-only match, or an upload whose kind is not known yet is left out of the day and tried again on a
@@ -26,7 +25,8 @@ yesterday's answers.
 
 The build is bounded: `budget_minutes` (the daily job's, see cli.py) is split between fetching the sources and
 resolving what they found, so the job commits a feed instead of being killed at its timeout. Of the resolving share,
-YouTube lookups get `resolve.youtube_share` before the year lookups take the rest. Every slow loop keeps a cursor or
+YouTube lookups get `resolve.youtube_share` before the release dates take the rest: first the quick day scan of every
+song that may be recent (`recency.scan_share` of it), then the full catalogue chain for the songs the day would hold. Every slow loop keeps a cursor or
 a cache, so whatever a run does not reach is simply the next run's work.
 """
 from __future__ import annotations
@@ -35,12 +35,13 @@ import hashlib
 import html
 from datetime import date, timedelta
 
-from . import carryover, new_releases, newcomers
+from . import carryover, new_releases, newcomers, recency, release_dates
 from . import model as keep_model
 from .history import StationHistory
 from .learn import learn_from_history, load_ratings, merge_ratings, public_summary, wrong_videos
 from .models import Item
 from .profile import find_duplicates, load_profile
+from .release_dates import scan as scan_dates
 from .resolve import AUDIO, LOOKUP, audio_summary, cached_states, collapse_shared_videos, drop_by_length, is_audio, resolve_all, video_summary
 from .rotation import Rotation
 from .score import dedupe, diversify, score_items
@@ -125,7 +126,7 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     floor = float(rcfg.get("min_score", 0))
     max_items = int(rcfg.get("max_items", 200))
     today = date.today()
-    # the current timeframe first; the older releases the artist watch found are candidates only to fill a gap
+    # the current timeframe, and the older releases the artist watch found
     fresh, older = split_fresh(items, cfg, today)
     fresh = [i for i in fresh if i.score >= floor]
     older = [i for i in older if i.score >= floor]
@@ -151,7 +152,15 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     hist = profile.get("history")
     new_fresh = [i for i in fresh if newcomers.is_newcomer(i, hist)]
     est_fresh = [i for i in fresh if not newcomers.is_newcomer(i, hist)]
-    est_fresh, est_live = select_candidates(est_fresh, max_items + slack, states)
+    # the releases of the last weeks have slots of their own and go first: half the day is theirs, and ranked by chance
+    # alone last night's radio plays of old favourites would take their lookups
+    recent_days = int(next((s["days"] for s in recency.settings(cfg)["shares"][1:2]), 92))
+    just_out = [i for i in est_fresh if new_releases.came_out_within(i, recent_days, today)]
+    ids = {id(i) for i in just_out}
+    just_out, just_live = select_candidates(just_out, int((cfg.get("recency") or {}).get("candidates", 500) or 0), states)
+    est_fresh, est_live = select_candidates([i for i in est_fresh if id(i) not in ids], max_items + slack, states)
+    est_fresh, est_live = just_out + est_fresh, just_live + est_live
+    new_fresh.sort(key=lambda i: not new_releases.came_out_within(i, recent_days, today))      # stable: each half in its own order
     new_fresh, new_live = select_candidates(new_fresh, int(ncfg.get("candidates", 300) or 0), states)
     # resolution stops when its time is up, so the newcomers are taken among the vetted acts at their share of the day
     # rather than after them (in score order they came last and were the ones left unresolved)
@@ -184,27 +193,15 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     carried = _carried(cfg, items, profile, ratings, saved, saved_videos)
     if carried:
         items = sorted(items + carried, key=lambda i: (-i.score, i.artist_norm))
-    # each act its turn: a cooling-down act's songs and anything past the day's quota per act wait, and the older
-    # releases of acts that have not had a turn lately fill the places they leave
-    items, held = rot.apply(items)
-    items, filled = fill_from_backfill(items, cfg)
-    items, held = rot.top_up(items, held)
-    turns = rot.summary(held)
-    if held:
-        log.info("rotation: %d songs by %d acts wait their turn (%d cooling down, %d past the day's %d per act)", turns["waiting"], turns["acts"],
-                 turns["cooling"], turns["over_quota"], turns["per_artist"])
-    items = diversify(items, cfg)
-    # the second scoring pass can move an item below the floor (a merge changed its sources, a repeat penalty)
-    items = [i for i in items if i.score >= floor]
-    # the day stops where the keeps do: the vetted cards the model gives too small a chance wait (quality_day), and
-    # the day is as long as what is left, with the newcomers' share on top — not 400 whatever is in it
-    items, quality, day_size = quality_day(items, cfg, profile, max_items)
-    # the day: the best vetted cards, and the best newcomers that fit the format spread evenly among them
-    items, lane = newcomers.compose(items, cfg, profile, day_size)
-    verify_years(items, cfg, http, deadline)
-    # a verified year can differ from the one the source stated (a reissue, a remaster), and the year is part of what
-    # the model knows: the day's cards are given their final chance and order now that every year is the song's own
-    items = settle(items, profile, cfg=cfg)
+    # every date and year before anything is chosen: the day is shared out and ordered by them
+    _date_items(items, cfg, http, deadline, profile, today)
+    day, _, _ = _compose_day(items, rot, cfg, profile, max_items, floor, today, trial=True)
+    # the full catalogue chain goes to the songs the day would hold; what it learns can move one, so the day is made again
+    verify_years(day, cfg, http, deadline)
+    release_dates.settle(items, today)
+    _rescore(items, profile, today)
+    items, shares, quality = _compose_day(items, rot, cfg, profile, max_items, floor, today)
+    turns = shares.pop("rotation")
     quality["expected_keeps"] = round(sum(i.keep_p or 0.0 for i in items), 1) if profile.get("model") else None
     held_over = carryover.remember(cfg, items, ratings)
     # the duplicate report is derived from the profile's raw playlist scan on every build, so a change to what
@@ -230,9 +227,6 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     today_s = date.today().isoformat()
     for it in items:
         first_seen.setdefault(it.key, today_s)
-        if not it.release_date:
-            # the day we first saw it is a sighting, never a release date: the site must not file by it
-            it.release_date, it.date_kind = date.fromisoformat(first_seen[it.key]), "sighting"
     cutoff_keys = {i.key for i in items}
     # keep first_seen bounded to the last ~60 days of items
     state["first_seen"] = {k: v for k, v in first_seen.items() if k in cutoff_keys or (date.today() - date.fromisoformat(v)).days < 60}
@@ -286,19 +280,15 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
         "years": _year_range(cfg),
         "count": len(items),
         "new_today": sum(1 for i in items if first_seen.get(i.key) == today_s),
-        # the current timeframe and what filled it: the site's "new releases only" filter hides years before recent_since
-        "recent_since": today.year - (backfill_years(cfg) or 1),
-        "fresh_playable": filled["fresh_playable"],
-        "current": sum(1 for i in items if new_releases.is_current(i, cfg)),     # this year's releases, by the verified year (new_releases.py)
+        # the day's shares by official release date, and whether they could be kept (recency.py)
+        "recency": {k: v for k, v in shares.items() if k != "newcomers"},
         "from_kept": sum(1 for i in items if i.from_kept),                       # more songs from releases you kept (sources/kept_releases.py)
-        "backfill": sum(1 for i in items if i.backfill),
-        "backfill_candidates": filled["older"],
         # songs held back so other acts get a turn: by acts you rated lately (cooling) or past the day's quota per act
         "rotation": turns,
         # cards from earlier days you did not get to, back in today's list (carryover.py), and how many are remembered
         "carried": sum(1 for i in items if i.carried),
         # acts new to the station in today's list, and how many newcomers fit the format or did not (newcomers.py)
-        "newcomers": lane,
+        "newcomers": shares["newcomers"],
         "carryover_held": held_over,
         # the keep model's report (held-out AUC against the old score's, calibration, the strongest features), or
         # null on a day it did not rank; and what the day's bar did: how likely a card had to be, how many waited
@@ -319,76 +309,46 @@ def build_feed(cfg: dict, *, budget_minutes: float | None = None) -> dict:
     return payload
 
 
-QUALITY_DEFAULTS = {"enabled": True, "floor": 0.6, "new_floor": 0.4, "new_days": 30, "min_cards": 150, "long_shots": 0.05}
+def _date_items(items: list[Item], cfg: dict, http, deadline: Deadline, profile: dict, today: date) -> None:
+    """A release date for every candidate: the day scan for those that may be recent (the ones a source dates to the
+    last weeks first, then by relevance), then every year the caches already know, settled into one date each."""
+    first = sorted(items, key=lambda i: (not new_releases.came_out_within(i, 30, today), -i.score))
+    left = deadline.remaining_minutes
+    share = min(1.0, max(0.0, float((cfg.get("recency") or {}).get("scan_share", 0.5))))
+    scan_dates(first, cfg, http, Deadline(left * share) if left != float("inf") else deadline)
+    known = {**cfg, "resolve": {**(cfg.get("resolve") or {}), "max_year_lookups_per_run": 0, "max_ytmusic_date_lookups_per_run": 0}}
+    verify_years(items, known, http, deadline)
+    release_dates.settle(items, today)
+    _rescore(items, profile, today)
 
 
-def quality_day(items: list[Item], cfg: dict, profile: dict, max_items: int, today: date | None = None) -> tuple[list[Item], dict, int]:
-    """The day, cut where the keeps stop. Returns (the cards, what the bar did, how long the day is).
-
-    With a keep model (model.py), a card by an act the station plays joins the day when its chance of being kept is
-    at least `quality.floor` × your keep rate of the last two weeks (0.6 × 22% ≈ 13% on 2026-12-04). On the held-out
-    cards of 11-18 → 12-04 the fifth the model liked least was kept 6% of the time: a hundred cards a day for six
-    keeps. Those wait — nothing is lost, the sources bring them back every day and their chance is worked out afresh
-    (an act you start keeping lifts its other songs over the bar). Three things keep the bar honest:
-      * a thin day is still a day: with fewer than `min_cards` over the bar, the best under it come back, marked;
-      * a few of the cards under the bar are shown anyway (`long_shots`, a share of the day, drawn by the date so
-        a rebuild draws the same ones): a model that only ever sees what it liked can never learn it was wrong;
-      * the newcomers are not judged by it at all: they hold their share of the day in their own lane;
-      * a release that came out in the last `new_days` needs only `new_floor` × your keep rate: an old song under the
-        bar can wait for another day, a new single nobody showed you is the one thing this feed must not miss.
-    Without a model nothing is cut and the day is `max_items`, exactly as before."""
-    q = {**QUALITY_DEFAULTS, **((cfg.get("quality") or {}) if isinstance(cfg.get("quality"), dict) else {})}
-    model = profile.get("model")
-    if not model or not q.get("enabled", True):
-        return items, {"enabled": False}, max_items
-    today = today or date.today()
-    hist = profile.get("history")
-    new = [i for i in items if newcomers.is_newcomer(i, hist)]
-    est = sorted((i for i in items if not newcomers.is_newcomer(i, hist)), key=lambda i: (-(i.keep_p or 0.0), i.artist_norm))
-    bar = round(float(q["floor"]) * model.base, 4)
-    new_bar = min(bar, round(float(q["new_floor"]) * model.base, 4))
-    just_out = {id(i) for i in est if (i.keep_p or 0.0) < bar and (i.keep_p or 0.0) >= new_bar and new_releases.came_out_within(i, int(q["new_days"]), today)}
-    above = [i for i in est if (i.keep_p or 0.0) >= bar or id(i) in just_out]
-    below = [i for i in est if (i.keep_p or 0.0) < bar and id(i) not in just_out]
-    thin = below[: max(0, int(q["min_cards"]) - len(above))]
-    rest = below[len(thin):]
-    for it in thin:
-        it.reasons.append("under the usual bar: a thin day")
-    n_long = min(len(rest), round(float(q["long_shots"]) * (len(above) + len(thin))))
-    long_shots = sorted(rest, key=lambda i: hashlib.sha1(f"{today.isoformat()}|{i.key}".encode()).hexdigest())[:n_long]
-    for it in long_shots:
-        it.long_shot = True
-        it.reasons.append("a long shot: shown to keep the ranking honest")
-    vetted = (above + thin + long_shots)[:max_items]
-    ncfg = cfg.get("newcomers") or {}
-    share = min(0.9, max(0.0, float(ncfg.get("share", 0.3)))) if ncfg.get("enabled", True) and new else 0.0
-    size = min(max_items, max(len(vetted), round(len(vetted) / (1.0 - share))))
-    held = len(rest) - len(long_shots)
-    stats = {"enabled": True, "bar": bar, "keep_rate": model.base, "over_bar": len(above), "just_out": len(just_out), "thin_day": len(thin), "long_shots": len(long_shots), "held": held}
-    log.info("quality: %d vetted cards are at least %.0f%% likely to be kept (%.1f × your recent %.0f%%); %d under the bar wait, %d of them shown as long shots%s; the day is %d cards",
-             len(above), bar * 100, float(q["floor"]), model.base * 100, held + len(long_shots), len(long_shots),
-             f", {len(thin)} more back for a thin day" if thin else "", size)
-    return sorted(vetted + new, key=lambda i: (-i.score, i.artist_norm)), stats, size
-
-
-def settle(items: list[Item], profile: dict, today: date | None = None, cfg: dict | None = None) -> list[Item]:
-    """The day's final order, once every year is verified: each vetted card's chance worked out again (the year is
-    part of it) and the list sorted by it, this year's releases dealt in from the top (new_releases.lead), and the
-    newcomers spread through it as before. Without a model the chances and the scores stay as they were."""
-    model = profile.get("model")
-    today = today or date.today()
-    est = [i for i in items if not i.newcomer]
-    new = [i for i in items if i.newcomer]
+def _rescore(items: list[Item], profile: dict, today: date) -> None:
+    """The year is part of what the keep model knows: every chance worked out again now that the year is the song's own."""
+    model, hist = profile.get("model"), profile.get("history")
     if not model:
-        return newcomers.interleave(new_releases.lead(est, cfg, today), new) if cfg else items
+        return
     for it in items:
         it.keep_p = model.p(it, today)
-    for it in est:
-        it.score = round(10.0 * it.keep_p, 3)
-    est.sort(key=lambda i: (-i.score, i.artist_norm))
-    if cfg:
-        est = new_releases.lead(est, cfg, today)
-    return newcomers.interleave(est, new)
+        if not newcomers.is_newcomer(it, hist):
+            it.score = round(10.0 * it.keep_p, 3)
+
+
+def _compose_day(items: list[Item], rot: Rotation, cfg: dict, profile: dict, max_items: int, floor: float, today: date, trial: bool = False) -> tuple[list[Item], dict, dict]:
+    """Each act its turn, the day's shares by release date (recency.compose), newest first. A `trial` leaves no mark on
+    the cards: it only says which songs the full year lookups should go to."""
+    before = [(i, i.score, list(i.reasons)) for i in items]
+    ready, held = rot.apply(items)
+    turns = rot.summary(held)
+    ready = [i for i in diversify(ready, cfg) if i.score >= floor]
+    day, shares, quality = recency.compose(ready, held, cfg, profile, max_items, today)
+    shares["rotation"] = turns
+    if trial:
+        for it, score, reasons in before:
+            it.score, it.reasons, it.long_shot, it.newcomer, it.tier, it.rank = score, reasons, False, False, None, None
+    elif held:
+        log.info("rotation: %d songs by %d acts wait their turn (%d cooling down, %d past the day's %d per act)", turns["waiting"], turns["acts"],
+                 turns["cooling"], turns["over_quota"], turns["per_artist"])
+    return day, shares, quality
 
 
 def public_model(model) -> dict | None:
@@ -501,32 +461,9 @@ def split_fresh(items: list[Item], cfg: dict, today: date | None = None) -> tupl
     return fresh, older
 
 
-def fill_from_backfill(items: list[Item], cfg: dict) -> tuple[list[Item], dict]:
-    """After resolution: keep every current item, then the best playable older ones — at least `backfill.min` of
-    them whenever that many exist (the last few years of your artists' catalogues are part of every day, not only
-    a thin one: on 2026-09-18 those older cards were kept at 35–40% against 19% for this year's), and more up to
-    `backfill.max` when fewer than `backfill.target` current cards can be played — each with a "filling in from
-    <year>" reason. Returns the list (fresh first, then the fill, in score order) and the counts for the log and
-    the payload. Playable means the audio track (every card in the day is, by the time this runs)."""
-    bcfg = cfg.get("backfill") or {}
-    fresh = [i for i in items if not i.backfill]
-    older = [i for i in items if i.backfill and is_audio(i.youtube)]
-    supply = sum(1 for i in fresh if is_audio(i.youtube))
-    target = int(bcfg.get("target", 0) or 0)
-    cap = int(bcfg.get("max", 0) or 0)
-    floor = int(bcfg.get("min", 0) or 0)
-    take = older[: max(0, min(cap, max(floor, target - supply)))] if backfill_years(cfg) else []
-    for it in take:
-        y = release_year(it)
-        it.reasons.append(f"filling in from {y}" if y else "filling in from an earlier year")
-
-    if older or take:
-        log.info("backfill: %d playable current cards (target %d); %d of %d older playable candidates fill the gap", supply, target, len(take), len(older))
-    return fresh + take, {"fresh_playable": supply, "older": len(older), "used": len(take)}
-
-
 NAMED_FAMILIES = ("rss", "radio", "bandcamp", "apple")   # source families whose members have names of their own
-_PRIVATE_FIELDS = ("artist_mbids", "listen_count", "featuring", "remixer", "remix_kind", "blurb", "stated_year", "station_plays", "similar_to", "fit", "from_kept", "arrived")
+_PRIVATE_FIELDS = ("artist_mbids", "listen_count", "featuring", "remixer", "remix_kind", "blurb", "stated_year", "station_plays", "similar_to", "fit", "from_kept", "arrived",
+                   "backfill", "date_kind", "stated", "released", "released_source", "released_confidence", "date_checked")
 _PRIVATE_YT_FIELDS = ("title", "artists", "via", "albumBrowseId", "trackCount", "duration", "videoFrom", "albumType")
 
 
@@ -537,6 +474,11 @@ def _public_item(it: Item, first_seen: str | None) -> dict:
     d = it.to_dict()
     for k in _PRIVATE_FIELDS:
         d.pop(k, None)
+    # the official release date, as much of it as is known ("2026-12-18", "2026-12", "2026"), and whose word it is;
+    # never the day somebody had the song: that is `first_seen`
+    d["release_date"], d["date_source"], d["date_confidence"] = it.released, it.released_source, it.released_confidence
+    if not it.date_doubt:
+        d.pop("date_doubt", None)
     # the chance the card is kept, as `p` (absent on a day no model ranked); a long shot says so only when it is one
     p = d.pop("keep_p", None)
     if p is not None:
@@ -554,7 +496,7 @@ def _write_history(today_s: str, items: list[Item], keep_days: int = 90) -> None
     """One file per build: the ids, plus the per-item facts learn.py needs later (source, tags, artist, video), and
     the rank and score each had, so a pass is only counted for what was on screen and the score can be calibrated."""
     hist = SITE_DATA_DIR / "history"
-    rows = [{"id": i.key, "v": (i.youtube or {}).get("videoId"), "a": i.artist, "s": i.sources, "t": i.tags, "r": n + 1, "sc": round(i.score, 2), "y": i.year, "m": i.match_kind, "af": i.affinity,
+    rows = [{"id": i.key, "v": (i.youtube or {}).get("videoId"), "a": i.artist, "s": i.sources, "t": i.tags, "r": i.rank or n + 1, "sc": round(i.score, 2), "y": i.year, "m": i.match_kind, "af": i.affinity,
              "hp": i.station_plays, **({"c": i.carried} if i.carried else {}), **({"n": 1} if i.newcomer else {}),
              **({"p": round(i.keep_p, 3)} if i.keep_p is not None else {}), **({"ls": 1} if i.long_shot else {}),
              # when it came out, for the model to learn what a new release is worth to you (nothing recorded it before 2026-12-21)
@@ -624,15 +566,15 @@ def _write_rss(cfg: dict, payload: dict) -> None:
         "<ttl>720</ttl>",
         "<docs>https://www.rssboard.org/rss-specification</docs>",
     ]
-    # a reader wants newest first: the day a track entered the feed, then the score
-    ordered = sorted(payload["items"], key=lambda i: (str(i.get("first_seen") or ""), float(i.get("score") or 0)), reverse=True)
-    for it in ordered[:100]:
+    # the day as the site lists it, newest official release first; pubDate stays the day a card entered the feed, so a
+    # reader shows an older song as new to it
+    for it in payload["items"]:
         yt = it.get("youtube") or {}
         link = f"https://music.youtube.com/watch?v={yt['videoId']}" if yt.get("videoId") else next(iter(it.get("links", {}).values()), f"https://{domain}/")
         # a reader sees what the card says (release, why it is here), never the internal score
-        bits = [" ".join(b for b in (it.get("release_type"), it.get("release")) if b), ", ".join(it.get("reasons", [])), f"card: https://{domain}/?t={it['id']}"]
+        bits = [f"released {it['release_date']}" if it.get("release_date") else "", " ".join(b for b in (it.get("release_type"), it.get("release")) if b), ", ".join(it.get("reasons", [])), f"card: https://{domain}/?t={it['id']}"]
         desc = " · ".join(b for b in bits if b)
-        seen = _rfc822(it.get("first_seen") or it.get("release_date") or "")
+        seen = _rfc822(it.get("first_seen") or "")
         art = it.get("artwork") or yt.get("thumbnail")
         parts.append(
             "<item>"

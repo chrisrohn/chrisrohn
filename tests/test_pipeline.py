@@ -193,7 +193,9 @@ def test_build_feed_hides_saved_and_skipped(monkeypatch, sandbox):
         Item(artist="Jungle", title="Back On 74", kind="track", release_date=today, sources=["bandcamp"]),   # already in a year playlist
         Item(artist="Roosevelt", title="Lovers", kind="track", release_date=today, sources=["bandcamp"]),    # thumbed down → Skipped playlist
         Item(artist="Parcels", title="Lighten Up (Radio Mix)", kind="track", sources=["radio:KEXP"], editorial=True),   # different spelling, same video → hidden
-        Item(artist="Parcels", title="Free", kind="track", sources=["radio:KEXP"], editorial=True, links={"kexp": "javascript:alert(1)", "article": ["https://kexp.org/x"]}),   # undated: first_seen fills the date as a sighting
+        Item(artist="Parcels", title="Free", kind="track", release_date=today - timedelta(days=3), sources=["radio:KEXP"], editorial=True, links={"kexp": "javascript:alert(1)", "article": ["https://kexp.org/x"]}),
+        Item(artist="Parcels", title="Free of Dates", kind="track", sources=["radio:KEXP"], editorial=True),                               # played today, and nobody says when it came out
+        Item(artist="TOPS", title="Free of Facts", kind="track", release_date=today, date_kind="sighting", sources=["rss:Blog"], editorial=True),   # blogged today
         Item(artist="Someone New", title="Disco Dream", kind="release", release_date=today, sources=["musicbrainz"], tags=["nu disco"]),
         Item(artist="Parcels", title="Video Only", kind="track", release_date=today, sources=["rss:Pitchfork"], editorial=True),   # matched to a video with no audio side: not a card today
         Item(artist="Parcels", title="Unknown Kind", kind="track", release_date=today, sources=["rss:Pitchfork"], editorial=True),   # kind not known yet: not a card today either
@@ -217,8 +219,8 @@ def test_build_feed_hides_saved_and_skipped(monkeypatch, sandbox):
                 it.youtube = {"videoId": "vid123", "title": it.title, "artists": ["Jungle"], "thumbnail": "https://i/x.jpg", "videoType": atv}
             if it.title.startswith("Lighten Up"):
                 it.youtube = {"videoId": "vidSaved", "title": it.title, "artists": ["Parcels"], "via": "track-search", "videoType": atv}
-            if it.title == "Free":
-                it.youtube = {"videoId": "vidFree", "title": it.title, "artists": ["Parcels"], "videoType": atv}
+            if it.title.startswith("Free"):
+                it.youtube = {"videoId": "vid" + it.title, "title": it.title, "artists": ["Parcels"], "videoType": atv}
             if it.title == "Video Only":
                 it.youtube = {"videoId": "vidOMV", "title": it.title, "artists": ["Parcels"], "videoType": "MUSIC_VIDEO_TYPE_OMV"}
             if it.title == "Unknown Kind":
@@ -244,7 +246,11 @@ def test_build_feed_hides_saved_and_skipped(monkeypatch, sandbox):
     assert ("Roosevelt", "Lovers") not in ids
     assert not any(t.startswith("Lighten Up") for _, t in ids)          # hidden by video id, whatever the spelling
     free = next(i for i in payload["items"] if i["title"] == "Free")
-    assert free["release_date"] == today.isoformat() and free["date_kind"] == "sighting"   # never a "release" date
+    assert free["release_date"] == (today - timedelta(days=3)).isoformat() and "date_kind" not in free and free["tier"] == "2w"
+    # the day a station played it or a blog wrote about it is no release date: they wait until somebody can date them
+    assert not {t for _, t in ids} & {"Free of Dates", "Free of Facts"} and payload["recency"]["undated"] == 2
+    dates = [i["release_date"] for i in payload["items"]]
+    assert dates == sorted(dates, reverse=True) and dates[0] == today.isoformat()             # the newest official release at the top
     assert "artist_mbids" not in free and "via" not in (free["youtube"] or {})               # trimmed for the site
     assert free["links"] == {"article": "https://kexp.org/x"}                                # only http(s) reaches an href
     dups = util.read_json(sandbox / "site" / "data" / "duplicates.json", {})
@@ -253,14 +259,11 @@ def test_build_feed_hides_saved_and_skipped(monkeypatch, sandbox):
     assert ("Someone New", "Disco Dream") not in ids        # tag-only, no YouTube match → dropped
     assert ("Parcels", "Video Only") not in ids and ("Parcels", "Unknown Kind") not in ids   # no audio track (yet): not a card, editorial or not
     assert all(i["youtube"] and i["youtube"]["videoId"] for i in payload["items"])            # every card plays
-    # the day is thin, so the older release fills in — marked as such, and dated by its own year, never today's
+    # the older release is dated by its own day, never today's
     older = next(i for i in payload["items"] if i["title"] == "Earlier Single")
-    assert older["backfill"] is True and older["release_date"] == date(today.year - 2, 3, 1).isoformat()
-    assert "filling in from %d" % (today.year - 2) in older["reasons"]
+    assert older["tier"] == "older" and older["year"] == today.year - 2 and older["release_date"] == date(today.year - 2, 3, 1).isoformat()
     assert ("Roosevelt", "Ancient Single") not in ids       # older than the backfill window: never pulled in
-    assert payload["backfill"] == 1 and payload["backfill_candidates"] == 1
-    assert payload["recent_since"] == today.year - cfg["backfill"]["years"] and payload["fresh_playable"] >= 1
-    assert all(i["backfill"] is False for i in payload["items"] if i["title"] != "Earlier Single")
+    assert payload["recency"]["kept"] and [s["id"] for s in payload["recency"]["shares"]] == ["2w", "3m", "1y", "older"]
     assert payload["years"][0] >= 2027 and payload["years"][-1] == 1979   # the pinned 2027 playlist is offered before New Year
     assert payload["google"]["client_id"] == "abc.apps.googleusercontent.com"
     # the hash of each configured curator, whatever case the address is typed in (read from the config: no address is spelled out here)
@@ -413,7 +416,7 @@ def test_verify_years_identifier_chain(monkeypatch):
         Item(artist="Someone", title="Blog Only", kind="track", release_date=today, date_kind="sighting", sources=["rss:Pitchfork"]),  # only iTunes knows
         Item(artist="Nobody", title="Nothing", kind="track", sources=["rss:Blog"]),                                                   # nothing anywhere
         Item(artist="KEXP Act", title="Dated", kind="track", release_date=date(2009, 5, 11), sources=["radio:KEXP"]),                 # only the stated date
-        Item(artist="Blogger", title="Old Song", kind="track", release_date=today, date_kind="sighting", sources=["rss:Blog"]),        # post date is a hint
+        Item(artist="Blogger", title="Old Song", kind="track", release_date=today, date_kind="sighting", sources=["rss:Blog"]),        # a post date says nothing
     ]
     resolve.verify_years(items, _cfg(), FakeHttp())
     r, j, tiga, rac, s, n, kexp, blog = items
@@ -425,7 +428,7 @@ def test_verify_years_identifier_chain(monkeypatch):
     assert (s.year, s.year_source, s.year_confidence) == (2019, "itunes", "medium")
     assert (n.year, n.year_source, n.year_confidence) == (None, "unknown", "low")                                   # never guess "this year"
     assert (kexp.year, kexp.year_source, kexp.year_confidence) == (2009, "release-date", "medium")
-    assert (blog.year, blog.year_source, blog.year_confidence) == (today.year, "feed-date", "low")
+    assert (blog.year, blog.year_source, blog.year_confidence) == (None, "unknown", "low")
     # the LB query used the plain title, never "… feat. Speak"; undated tracks were looked up before dated ones
     lb = [p for u, p in calls if "metadata/lookup" in u]
     assert {"artist_name": "RAC", "recording_name": "I Should've Guessed", "metadata": "true", "inc": "release"} in lb
@@ -886,7 +889,7 @@ def test_history_files_carry_learning_facts_and_rss_has_dates(monkeypatch, sandb
     payload = build.build_feed(_cfg())
     hist = util.read_json(sandbox / "site" / "data" / "history" / f"{today.isoformat()}.json", {})
     assert hist["ids"] == [payload["items"][0]["id"]]
-    assert hist["items"][0] == {"id": payload["items"][0]["id"], "v": "vid1", "a": "Jungle", "s": ["rss:Pitchfork", "bandcamp"], "t": ["nu disco"], "r": 1, "sc": payload["items"][0]["score"], "y": None, "m": "direct", "af": 1.0, "hp": None, "o": today.isoformat()}
+    assert hist["items"][0] == {"id": payload["items"][0]["id"], "v": "vid1", "a": "Jungle", "s": ["rss:Pitchfork", "bandcamp"], "t": ["nu disco"], "r": 1, "sc": payload["items"][0]["score"], "y": today.year, "m": "direct", "af": 1.0, "hp": None, "o": today.isoformat()}
     assert payload["learned"]["outcomes"] == 0 and payload["learned"]["sources"] == {}
     rss = (sandbox / "site" / "feed.xml").read_text()
     assert "<pubDate>" in rss and "<lastBuildDate>" in rss and 'media:thumbnail url="https://i/x.jpg"' in rss
@@ -1507,9 +1510,9 @@ def test_profile_genre_artists_come_from_the_tags_you_play():
     assert [e["name"] for e in ranked_artists(PROFILE, ("direct", "similar", "genre"), with_mbid=True)] == ["Jungle"]
 
 
-def test_backfill_fills_the_gap_only_when_the_current_timeframe_is_thin():
-    """The feed is this year's; older releases the artist watch found fill in only when there is room, best first."""
-    from discovery.build import fill_from_backfill, is_fresh, split_fresh
+def test_candidates_split_into_the_current_timeframe_and_the_backfill_window():
+    """What is current, what the artist watch may look back to, and what is too old to be pulled in."""
+    from discovery.build import is_fresh, split_fresh
 
     today = date(2026, 9, 8)
     cfg = {"ranking": {"fresh_days": 90}, "backfill": {"years": 3, "target": 4, "max": 2}}
@@ -1528,23 +1531,9 @@ def test_backfill_fills_the_gap_only_when_the_current_timeframe_is_thin():
     assert [i.title for i in back] == ["seen", "2024", "2023"] and all(i.backfill for i in back)
     assert ancient not in fresh and ancient not in back           # older than the window: never pulled in
 
-    # two current cards can be played, the target is four: the two best playable older ones fill in
-    for i, it in enumerate([recent, undated]):
-        it.youtube = {"videoId": f"v{i}", "videoType": "MUSIC_VIDEO_TYPE_ATV"}
-    for i, it in enumerate(back):
-        it.youtube = {"videoId": f"b{i}", "videoType": "MUSIC_VIDEO_TYPE_ATV"}
-    out, counts = fill_from_backfill([recent, undated, *back], cfg)
-    assert [i.title for i in out] == ["new", "undated", "seen", "2024"]
-    assert counts == {"fresh_playable": 2, "older": 3, "used": 2}
-    assert "filling in from 2025" in out[2].reasons and "filling in from 2024" in out[3].reasons
-    # a full day of current tracks leaves no room at all
-    full = [Item(artist=f"X{i}", title=str(i), youtube={"videoId": str(i), "videoType": "MUSIC_VIDEO_TYPE_ATV"}) for i in range(4)]
-    kept, counts = fill_from_backfill(full + back, cfg)
-    assert kept == full and counts["used"] == 0
     # backfill off: nothing older is even a candidate, and nothing fills in
     off = {"ranking": {"fresh_days": 90}, "backfill": {"years": 0}}
     assert split_fresh([recent, old], off, today) == ([recent, old], [])
-    assert fill_from_backfill([recent, *back], off)[0] == [recent]
 
 
 def test_song_length_range_parses_prefers_and_drops():
@@ -1943,7 +1932,6 @@ def test_only_audio_cards_and_misses_are_tried_again(monkeypatch, sandbox):
     assert not searches
 
 
-
 def test_cached_states_reads_the_cache_without_a_request(monkeypatch, sandbox):
     """The build's preview of the resolver's cache: the state each item would be in after resolve_all read the cache,
     and the video it would play — with the same verdicts on stale, flagged, out-of-range and expired rows."""
@@ -2060,6 +2048,7 @@ def test_build_picks_candidates_with_the_cache_in_hand(monkeypatch, sandbox):
     monkeypatch.setattr(build, "Http", NoNet)
     cfg = _cfg()
     cfg["ranking"]["max_items"], cfg["ranking"]["candidate_slack"] = 4, 0   # four live slots, no slack
+    cfg["recency"]["candidates"] = 4                                       # everything here is out today: the recent releases' own slots
     payload = build.build_feed(cfg)
     titles = got["titles"]
     assert "Lighten Up (Radio Mix)" not in titles                                  # hidden by its cached video before it could take a slot
@@ -2151,34 +2140,14 @@ def test_listenbrainz_follows_only_the_acts_that_pay_off():
         def get(self, url, **kw): return payload
 
     cfg = _cfg()
+    assert {i.artist for i in lb.fetch(cfg, profile, FakeHttp())} == {"Jungle", "Parcels", "TOPS", "One Song", "Many Songs"}    # out today: any act of the profile
+    cfg["sources"]["listenbrainz_fresh"]["new_days"] = 0
     got = {i.artist for i in lb.fetch(cfg, profile, FakeHttp())}
     assert got == {"Jungle", "Many Songs", "Parcels"}                                # Parcels only by its tagged release
     assert sum(1 for i in lb.fetch(cfg, profile, FakeHttp()) if i.artist == "Parcels") == 1
     cfg["sources"]["listenbrainz_fresh"] = {**cfg["sources"]["listenbrainz_fresh"], "kinds": ["direct", "saved", "similar", "genre"], "min_affinity": 0}
     assert {i.artist for i in lb.fetch(cfg, profile, FakeHttp())} == {"Jungle", "Parcels", "TOPS", "One Song", "Many Songs"}
     assert lb.wanted(profile, "Jungle & Parcels", [], {"direct"}, 0.5) and not lb.wanted(profile, "Nobody", ["nope"], {"direct", "saved"}, 0)
-
-
-def test_backfill_min_makes_the_last_years_a_daily_fixture():
-    """`backfill.min` older cards join the day whenever they exist, however rich the current timeframe; above the
-    target nothing more is used, and with min 0 the fill is what it was."""
-    from discovery.build import fill_from_backfill
-
-    def card(n, back=False):
-        it = Item(artist=f"A{n}", title=f"T{n}", kind="track", backfill=back)
-        it.youtube = {"videoId": f"v{n}", "videoType": "MUSIC_VIDEO_TYPE_ATV"}
-        it.stated_year = 2024 if back else 2026
-        return it
-    fresh = [card(n) for n in range(6)]
-    older = [card(10 + n, True) for n in range(4)]
-    cfg = {"backfill": {"years": 3, "target": 2, "max": 3, "min": 2}}
-    items, counts = fill_from_backfill(fresh + older, cfg)
-    assert counts == {"fresh_playable": 6, "older": 4, "used": 2} and [i.artist for i in items if i.backfill] == ["A10", "A11"]
-    assert "filling in from 2024" in items[-1].reasons
-    cfg["backfill"]["min"] = 0
-    assert fill_from_backfill(fresh + older, cfg)[1]["used"] == 0
-    cfg["backfill"]["target"] = 10                                                      # a thin day: the gap, up to max
-    assert fill_from_backfill(fresh + older, cfg)[1]["used"] == 3
 
 
 def test_rotation_gives_each_act_its_turn():
@@ -2200,7 +2169,7 @@ def test_rotation_gives_each_act_its_turn():
                **rated("Skipped", "down", 9, 6),                # skipped every time, 9 days ago: still waiting (up to 3 × 5 days)
                **rated("Average", "up", 2), **rated("Average", "down", 2, 2),
                **rated("Filler", "up", 1, 3), **rated("Filler", "down", 1, 7)}   # sets the overall keep rate near a third
-    cfg = {"rotation": {"per_artist": 2, "cooldown_days": 5, "min_scale": 0.5, "max_scale": 3.0, "prior": 4, "new_release_days": 14, "min_cards": 0}}
+    cfg = {"rotation": {"per_artist": 2, "cooldown_days": 5, "min_scale": 0.5, "max_scale": 3.0, "prior": 4, "new_release_days": 14}}
     rot = Rotation.from_ratings(cfg, ratings, now=now)
 
     def card(artist, title, score, **kw):
@@ -2223,12 +2192,6 @@ def test_rotation_gives_each_act_its_turn():
     assert {i.title for i in held} == {"Song 2", "Song 3", "Song 4", "Again"}
     turns = rot.summary(held)
     assert turns["waiting"] == 4 and turns["acts"] == 2 and turns["cooling"] == 1 and turns["over_quota"] == 3
-
-    rot.cfg["min_cards"] = 5                                                # a thin day: one per act first, best first
-    day_items, still = rot.top_up(keep, held)
-    back = day_items[len(keep):]
-    assert [i.title for i in back] == ["Again", "Song 2"] and all("back early: a thin day" in i.reasons for i in back)
-    assert {i.title for i in still} == {"Song 3", "Song 4"}
 
     rot.cfg["enabled"] = False
     assert rot.apply(items) == (items, []) and rot.defer(items) == items
@@ -2377,44 +2340,6 @@ def test_a_video_with_no_paired_audio_track_is_searched_for_one(monkeypatch, san
     again = Item(artist="Chromeo", title="Night By Night", kind="track")
     resolve.resolve_all([again], _cfg())
     assert searches == [] and again.youtube["videoId"] == "nOMV"                               # not searched again until the recheck
-
-
-def test_newcomers_hold_a_share_of_the_day_spread_through_it_and_must_fit_the_format(sandbox):
-    """Acts the station has never played are ranked among themselves and take `newcomers.share` of the day, more
-    (up to `max_share`) when the vetted acts run short; each must fit the format (Last.fm-similar to the station's
-    songs, a similar or genre act, or your tags); and they are spread evenly through the list, the scores set so a
-    sort by score keeps the spread."""
-    from discovery import newcomers
-    from discovery.history import StationHistory
-
-    h = StationHistory([["Jungle", "Busy Earnin'", 400, True]])
-    prof = {**PROFILE, "history": h}
-    cfg = _cfg(); cfg["newcomers"] = {"enabled": True, "share": 0.25, "max_share": 0.5, "min_tag_score": 0.3}
-
-    def est(n, score):
-        return Item(artist="Jungle", title=f"Vetted {n}", score=score, station_plays=400, match_kind="direct")
-
-    def new(n, score, **kw):
-        return Item(artist=f"New Act {n}", title=f"Song {n}", score=score, station_plays=0, **kw)
-
-    fits = [new(i, 5.0 - i * 0.1, fit=1.2, similar_to=["Cut Copy – Lights & Music"]) for i in range(6)]
-    stray = new(99, 9.0)                                                                      # a blog headline: nothing ties it to the station
-    tagged = new(50, 1.0, tags=["nu disco"])                                                  # your genres: fits
-    vetted = [est(i, 8.0 - i * 0.2) for i in range(12)]
-    out, stats = newcomers.compose(vetted + fits + [stray, tagged], cfg, prof, max_items=16)
-    assert len(out) == 16 and stats["shown"] == 4 and stats["fitting"] == 7 and stats["unfitting"] == 1
-    assert stray not in out and all(i.newcomer for i in out if i.station_plays == 0)
-    assert [i.title for i in out if i.newcomer] == ["Song 0", "Song 1", "Song 2", "Song 3"]      # the best fits, in their own order
-    positions = [n for n, i in enumerate(out) if i.newcomer]
-    assert positions == [3, 7, 11, 15]                                                         # every fourth card is new
-    assert [i.score for i in out] == sorted((i.score for i in out), reverse=True)              # the spread survives a sort by score
-    assert out[3].reasons[0] == "new to the station"
-    # few vetted cards: the newcomers fill the day, up to max_share
-    out, stats = newcomers.compose(vetted[:3] + fits + [tagged], cfg, prof, max_items=10)
-    assert stats["shown"] == 5 and len(out) == 8
-    # no history snapshot: no newcomers, nothing changes
-    out, stats = newcomers.compose(vetted + fits, cfg, PROFILE, max_items=16)
-    assert stats["shown"] == 0 and len(out) == 16
 
 
 def test_lastfm_similar_finds_new_acts_that_sound_like_the_station(monkeypatch, sandbox):

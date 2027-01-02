@@ -17,10 +17,10 @@ export function urlFor() {
   if (state.view !== "feed") p.set("view", state.view);
   if (f.q) p.set("q", f.q);
   if (state.view === "feed") {
-    if (f.sort && f.sort !== "score") p.set("sort", f.sort);
+    if (f.sort && f.sort !== "date") p.set("sort", f.sort);
     if (f.onlyNew) p.set("new", "1");
     if (f.onlyKnown) p.set("known", "1");
-    if (!f.onlyRecent) p.set("recent", "0");
+    if (f.onlyRecent) p.set("recent", "1");
     if (!f.shortlist) p.set("shortlist", "0");
   }
   if (state.view === "catalog") {

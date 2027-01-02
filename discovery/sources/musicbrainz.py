@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from ..models import Item
-from ..util import Http, log, norm, parse_date
+from ..util import Http, iso_date, log, norm, parse_date
 
 MB_SEARCH = "https://musicbrainz.org/ws/2/release-group/"
 SKIP_SECONDARY = {"compilation", "live", "remix", "dj-mix", "soundtrack", "audiobook", "spokenword", "interview", "demo"}
@@ -51,6 +51,7 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
                 release=rg.get("title"),
                 release_type=rg.get("primary-type"),
                 release_date=parse_date(rg.get("first-release-date")),
+                stated={"musicbrainz": when} if (when := iso_date(rg.get("first-release-date"))) else {},
                 tags=tags,
                 sources=["musicbrainz"],
                 links={"musicbrainz": f"https://musicbrainz.org/release-group/{rgid}"},

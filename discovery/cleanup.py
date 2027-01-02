@@ -415,8 +415,9 @@ def year_key(song: Song, take: str, copies: list[Copy]) -> str:
 
 def year_verdict(cache: dict, song: Song, take: str, copies: list[Copy]) -> dict:
     ri = Y.reissue_of([song.core] + [x for c in copies for x in (c.title, c.album)]) if take == "original" else None
-    entry = cache.get(year_key(song, take, copies)) or {}
-    vd = Y.verdict(entry, ri)
+    key = year_key(song, take, copies)
+    entry = cache.get(key) or {}
+    vd = Y.verdict(entry, ri, key)
     vd["source"] = Y.LABEL.get(vd["source"], vd["source"]) if vd["source"] else None
     if entry.get("discogs_url") and (entry.get("found") or {}).get("discogs"):
         vd["link"] = entry["discogs_url"]          # shown as "Data provided by Discogs" (its API terms)
@@ -425,16 +426,17 @@ def year_verdict(cache: dict, song: Song, take: str, copies: list[Copy]) -> dict
 
 def verify_years(songs: list[Song], cache: dict, cfg: dict, http, deadline: Deadline) -> int:
     """Catalogue lookups (years.lookup_track) for the takes not yet verified under the current rules, the ones the
-    old evidence says sit in the wrong year first, then songs held more than once, then the newest years."""
+    old evidence says sit in the wrong year first, then songs held more than once, then the newest years; last, the verdicts one catalogue gave on its own."""
     need = []
     for s in songs:
         for take, cs in s.takes().items():
             entry = cache.get(year_key(s, take, cs))
-            if entry and entry.get("v") == Y.CACHE_VERSION and entry.get("m") == Y.MATCH_VERSION:
+            again = Y.worth_another_look(entry)
+            if entry and entry.get("v") == Y.CACHE_VERSION and entry.get("m") == Y.MATCH_VERSION and not again:
                 continue
             old = Y.verdict(entry)
             suspect = bool(old["year"]) and any(c.year != str(old["year"]) for c in cs)
-            need.append((0 if suspect else 1, 0 if len(s.copies) > 1 else 1, -max(int(c.year or 0) for c in cs), s, take, cs))
+            need.append((0 if suspect else 2 if again else 1, 0 if len(s.copies) > 1 else 1, -max(int(c.year or 0) for c in cs), s, take, cs))
     need.sort(key=lambda t: t[:3])
     looked = 0
     for *_, s, take, cs in need:
@@ -443,7 +445,8 @@ def verify_years(songs: list[Song], cache: dict, cfg: dict, http, deadline: Dead
         title = lookup_title(s, take, cs)
         ri = Y.reissue_of([s.core] + [x for c in cs for x in (c.title, c.album)]) if take == "original" else Y.Reissue()
         try:
-            cache[year_key(s, take, cs)] = {**Y.lookup_track(http, s.artist, title, cfg, reissue=bool(ri.strength)), "seen": utcnow().date().isoformat()}
+            key = year_key(s, take, cs)
+            cache[key] = {**Y.looked_again(cache.get(key), Y.lookup_track(http, s.artist, title, cfg, reissue=bool(ri.strength))), "seen": utcnow().date().isoformat()}
         except Exception as exc:  # noqa: BLE001
             log.debug("year lookup failed for %s – %s: %s", s.artist, title, exc)
             continue

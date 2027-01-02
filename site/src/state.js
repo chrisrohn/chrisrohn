@@ -29,6 +29,15 @@ export const PENDING_MAX_MS = 10 * 60e3;      // an optimistic rating that never
 export const PAGE = 80;                       // cards rendered at a time in list view; more appear as you scroll
 export const BAD_VIDEO_MS = 30 * 86400e3;     // a video that would not embed is remembered this long, then tried again
 
+const FILTERS_V = 2;
+/** The filters as this browser left them. Until 2027-01-02 the feed opened by score with older songs hidden, and both
+ * were saved as if chosen: that one time they give way to the new defaults. @returns {Partial<import("./types").Filters>} */
+function loadFilters() {
+  const f = /** @type {Partial<import("./types").Filters>} */ (LS.get("id:filters", {}));
+  if (f.v !== FILTERS_V) { delete f.sort; delete f.onlyRecent; f.v = FILTERS_V; }
+  return f;
+}
+
 /** @returns {import("./types").Auth | null} */
 function loadAuth() {
   const a = /** @type {import("./types").Auth | null} */ (LS.get("id:auth", null)); if (!a) return null;
@@ -53,9 +62,9 @@ export const state = {
   deckIndex: 0,
   auditionTimer: null, auditionTick: null, auditionArmed: null,
   quota: LS.get("id:quota", { day: "", units: 0 }),   // YouTube API units spent today by this account's devices (resets midnight Pacific)
-  // "new releases only" is on for a first visit: radio and recommendation sources surface catalogue too
+  // the feed opens on the newest official release date, whole: its older share is part of the day (discovery/recency.py)
   // "shortlist" keeps the day to the top N (⚙ sets N); "show all" on the list or the deck lifts it for that visit
-  filters: Object.assign({ q: "", sourcesOff: [], blogsOff: [], sort: "score", onlyNew: false, onlyKnown: false, onlyRecent: true, shortlist: true, catYear: "", catSort: "score", catSourcesOff: [], conWhen: "", conRadius: "", conSort: "date" }, LS.get("id:filters", {})),
+  filters: Object.assign({ q: "", sourcesOff: [], blogsOff: [], v: FILTERS_V, sort: "date", onlyNew: false, onlyKnown: false, onlyRecent: false, shortlist: true, catYear: "", catSort: "score", catSourcesOff: [], conWhen: "", conRadius: "", conSort: "date" }, loadFilters()),
   view: "feed",
   catalog: null,                            // data/catalog.json: earlier years' candidates, loaded when the Catalog tab is first opened
   catalogState: "idle",                     // idle | loading | ready | missing | failed

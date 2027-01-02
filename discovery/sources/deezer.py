@@ -2,6 +2,7 @@
 
   * newest albums of your top-N profile artists  → GET /search/artist, GET /artist/{id}/albums
     (the acts you play, their associates and the genre artists — `kinds`; back to the backfill window)
+  * the last weeks' releases of the strongest similar and genre acts (`new_kinds`, `new_artists`, `new_days`)
   * optional: related artists' newest albums      → GET /artist/{id}/related   (Spotify's dead "related artists")
   * editorial new releases by genre               → GET /editorial/{genre_id}/releases
     (compilations and sped-up / slowed / nightcore / karaoke / tribute / 8-bit knock-offs are skipped)
@@ -115,6 +116,12 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
     out: list[Item] = []
 
     ranked = ranked_artists(profile, scfg.get("kinds") or ("direct",), int(scfg.get("top_artists", 150)))
+    # the strongest similar and genre acts after them, for what they released in the last few weeks only
+    new_since = date.today() - timedelta(days=int(scfg.get("new_days", 21) or 0))
+    own = {norm(e["name"]) for e in ranked}
+    near = [e for e in ranked_artists(profile, scfg.get("new_kinds") or (), int(scfg.get("new_artists", 0) or 0)) if norm(e["name"]) not in own] if scfg.get("new_artists") and scfg.get("new_kinds") else []
+    since_of = {norm(e["name"]): new_since for e in near}
+    ranked = ranked + near
     related_n = int(scfg.get("related_per_artist", 0))
     seen_ids: set[int] = set()
     watched: list[tuple[int, str]] = []
@@ -132,7 +139,7 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
                 if aid and aid not in seen_ids:
                     seen_ids.add(aid)
                     todo.append((aid, e["name"]))
-            for got in pool.map(lambda t: _albums(http, t[0], t[1], artists_since, [], "deezer"), todo):
+            for got in pool.map(lambda t: _albums(http, t[0], t[1], since_of.get(norm(t[1]), artists_since), [], "deezer"), todo):
                 out.extend(got)
             watched.extend(todo)
     log.info("deezer: %d of %d artists checked (%d on Deezer), %d releases", done, len(ranked), len(watched), len(out))

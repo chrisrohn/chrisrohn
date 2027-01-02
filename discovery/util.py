@@ -280,6 +280,38 @@ def parse_date(value: Any) -> date | None:
         return None
 
 
+def iso_date(value: Any) -> str | None:
+    """A stated date as precisely as it was stated: "2026-09-04", "2026-09" or "2026" (MusicBrainz dates can be
+    partial, and a year read as 1 January would be a day nobody named). None for anything that is not a date."""
+    s = str(value or "").strip()
+    if re.fullmatch(r"\d{4}(-\d{2})?", s):
+        return s if iso_start(s) else None
+    d = parse_date(value)
+    return d.isoformat() if d else None
+
+
+def iso_start(iso: str | None) -> date | None:
+    """The first day a full or partial ISO date allows."""
+    s = str(iso or "")
+    try:
+        return date.fromisoformat((s + {4: "-01-01", 7: "-01"}.get(len(s), ""))[:10])
+    except ValueError:
+        return None
+
+
+def earliest_iso(dates) -> str | None:
+    """The earliest of full and partial dates. Inside one year (or month) a date that says more beats one that says
+    less: "2026" and "2026-05-03" are the 3rd of May, not the 1st of January."""
+    got = [d for d in dates if d and iso_start(d)]
+    for size in (4, 7, 10):
+        known = [d for d in got if len(d) >= size]
+        if not known:
+            break
+        low = min(d[:size] for d in known)
+        got = [d for d in known if d[:size] == low]
+    return got[0] if got else None
+
+
 _PUNCT_RE = re.compile(r"[^\w\s]")
 _SPACE_RE = re.compile(r"\s+")
 # A featured credit at the end of a title. "feat." / "ft." / "featuring" mean it anywhere; a bare "with" only inside
@@ -442,7 +474,7 @@ class Http:
             "api.listenbrainz.org": 1.05,        # ListenBrainz allows one call a second per client
             "labs.api.listenbrainz.org": 1.05,
             "ws.audioscrobbler.com": 0.25,
-            "api.deezer.com": 0.15,              # Deezer allows 50 requests in 5 seconds
+            "api.deezer.com": 0.11,              # Deezer allows 50 requests in 5 seconds (over it: sources/deezer.py _get)
             "bandcamp.com": 1.0,
             "itunes.apple.com": 3.2,   # ~20 requests/minute
             "api.discogs.com": 1.1,    # 60 requests/minute with a token

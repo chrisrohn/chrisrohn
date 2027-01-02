@@ -22,7 +22,7 @@ const RULES = [
   ["demo", /^(?:demo(?:\s+version)?|.*\bdemo$|rough\s+mix|early\s+version|alternate(?:\s+(?:take|version|mix))?|alt\.?\s+(?:take|version|mix))$/i],
   ["radio", /^(?:radio\s+(?:edit|mix|version)|single\s+(?:edit|version|mix)|(?:short|7"?|7\s*inch)\s+(?:edit|version|mix)|edit(?:ed)?(?:\s+version)?|album\s+edit|clean\s+edit)$/i],
   ["extended", /^(?:extended(?:\s+(?:mix|version|edit|club(?:\s+mix)?|play))?|(?:12"?|12\s*inch)\s+(?:mix|version|edit)|club\s+(?:mix|version|edit)|full\s+length(?:\s+version)?|long\s+version|original\s+extended(?:\s+mix)?|dub(?:\s+(?:mix|version))?)$/i],
-  ["remix", /^(?:(.+?)\s+(?:remix|rmx|rework|re-work|re-edit|reedit|edit|dub|bootleg|flip|refix|rerub|version|mix|remake|vip|cover|revisions?|re-?write|rub|re-?recording|reprise|interpretation|reinterpretation|remodel|reconstruction|dubplate|treatment|take|extended(?:\s+(?:mix|remix|edit|play))?)|remix(?:\s+by\s+(.+))?|remixed\s+by\s+.+|(.+?)\s+remix\b.*|mix\s+by\s+(.+))$/i],
+  ["remix", /^(?:(.+?)\s+(?:remix|rmx|rework|re-work|re-edit|reedit|edit|dub|bootleg|flip|refix|rerub|version|mix|remake|vip|cover|revisions?|re-?write|rub|re-?recording|reprise|interpretation|reinterpretation|remodel|reconstruction|dubplate|treatment|take|re-?imagined|re-?imagining|re-?interpreted|reconstructed|mash-?up|re-?touch|re-?werk|redux|redo|extended(?:\s+(?:mix|remix|edit|play))?)|remix(?:\s+by\s+(.+))?|remixed\s+by\s+.+|(.+?)\s+remix\b.*|mix\s+by\s+(.+))$/i],
 ];
 const YEAR_ONLY_RE = /^(?:19|20)\d\d$/;
 /** @param {string} text */

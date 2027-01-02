@@ -137,37 +137,12 @@ def test_an_arrival_never_waits_its_turn_and_survives_the_carry_over():
     assert build._public_item(new, None).get("arrived") is None
 
 
-def test_the_day_is_dealt_with_this_years_music_from_the_top():
-    cfg = {"new_releases": {"enabled": True, "share": 0.5}, "ranking": {"fresh_days": 90}}
-    today = date(2026, 12, 21)
-    old = [Item(artist=f"O{i}", title="x", year=2007, score=9 - i / 10) for i in range(10)]
-    new = [Item(artist=f"N{i}", title="x", year=2026, score=4 - i / 10) for i in range(4)]
-    reissue = Item(artist="R", title="x", year=2026, reissue_year=2026, score=3)
-    out = new_releases.lead([*old, *new, reissue], cfg, today)
-    assert [i.artist for i in out[:8]] == ["N0", "O0", "N1", "O1", "N2", "O2", "N3", "O3"] and out[-1] is reissue
-    assert [i.score for i in out] == sorted((i.score for i in out), reverse=True)              # the site's sort by score keeps the deal
-    # one that outranks its neighbours is not held back to its share
-    strong = [Item(artist=f"S{i}", title="x", year=2026, score=20 - i) for i in range(3)]
-    assert [i.artist for i in new_releases.lead([*strong, *old], cfg, today)[:3]] == ["S0", "S1", "S2"]
-
-
 def test_last_years_undated_releases_stay_current_into_january():
     cfg = {"ranking": {"fresh_days": 90}, "backfill": {"years": 5}}
     it = Item(artist="A", title="B", stated_year=2026)
-    assert build.is_fresh(it, cfg, date(2027, 1, 2)) and new_releases.is_current(it, cfg, date(2027, 1, 2))
-    assert not build.is_fresh(it, cfg, date(2027, 6, 1)) and not new_releases.is_current(it, cfg, date(2027, 6, 1))
-
-
-def test_a_release_just_out_needs_less_to_join_the_day():
-    class Model:
-        base = 0.25
-    cfg = util.load_config()
-    cfg["quality"].update(floor=0.6, new_floor=0.4, new_days=30, min_cards=0, long_shots=0)
-    just_out = Item(artist="A", title="new", keep_p=0.12, arrived=TODAY)
-    unlikely = Item(artist="B", title="new but no", keep_p=0.05, arrived=TODAY)
-    older = Item(artist="C", title="old", keep_p=0.12, year=2007, release_date=TODAY, date_kind="sighting")
-    day, stats, _ = build.quality_day([just_out, unlikely, older], cfg, {"model": Model(), "history": None}, 400, TODAY)
-    assert day == [just_out] and stats["just_out"] == 1 and stats["held"] == 2
+    assert build.is_fresh(it, cfg, date(2027, 1, 2)) and not build.is_fresh(it, cfg, date(2027, 6, 1))
+    assert new_releases.came_out_within(Item(artist="A", title="B", arrived=date(2027, 1, 1)), 14, date(2027, 1, 2))
+    assert not new_releases.came_out_within(it, 14, date(2027, 1, 2))
 
 
 def test_a_source_that_answers_with_nothing_turns_red(caches):

@@ -14,10 +14,9 @@ So each act takes turns:
     The keep rate is smoothed toward your overall rate (`prior` pseudo-ratings), so two skips are not a verdict.
   * a genuinely new release (dated within `new_release_days`) never waits: a favourite's new single is news today.
 
-The freed places go to acts that have not had a turn lately — the older releases the artist watch found fill them
-(build.fill_from_backfill), so the day keeps its size with more names in it. What waits is not lost: the sources and
-caches bring it back on a later day, and if a day still runs short of `min_cards` the best waiting songs come back
-early. An act is every name a credit splits into ("A & B" waits when A or B does), the way score.py matches acts.
+The freed places go to acts that have not had a turn lately, so the day keeps its size with more names in it. What
+waits is not lost: the sources and caches bring it back on a later day, and its new releases are the day's last
+reserve when too little else came out lately (recency.py). An act is every name a credit splits into ("A & B" waits when A or B does), the way score.py matches acts.
 Before resolution the waiting songs are only moved behind the rest (`defer`), so the day's lookups go to songs that
 can join it, and the waiting ones are resolved with whatever budget is left.
 """
@@ -27,10 +26,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from .models import Item
-from .util import log, norm, split_artists
+from .util import norm, split_artists
 
 DEFAULTS = {"enabled": True, "per_artist": 2, "cooldown_days": 5.0, "min_scale": 0.5, "max_scale": 3.0, "prior": 4.0,
-            "new_release_days": 14, "min_cards": 150}
+            "new_release_days": 14}
 DAY_MS = 86_400_000
 
 
@@ -144,26 +143,6 @@ class Rotation:
         keep.sort(key=lambda i: (-i.score, i.artist_norm))
         held.sort(key=lambda i: (-i.score, i.artist_norm))
         return keep, held
-
-    def top_up(self, items: list[Item], held: list[Item]) -> tuple[list[Item], list[Item]]:
-        """A day short of `min_cards` takes the best waiting songs back (one per act first, then the rest), each
-        with a reason saying so. Returns (the day, what still waits)."""
-        need = int(self.cfg.get("min_cards") or 0) - len(items)
-        if need <= 0 or not held:
-            return items, held
-        firsts: list[Item] = []
-        rest: list[Item] = []
-        seen: set[str] = {a for i in items for a in acts(i.artist)}
-        for it in held:
-            names = acts(it.artist) or {it.artist_norm}
-            (rest if names & seen else firsts).append(it)
-            seen |= names
-        back = (firsts + rest)[:need]
-        ids = {id(i) for i in back}
-        for it in back:
-            it.reasons.append("back early: a thin day")
-        log.info("rotation: a thin day (%d cards, %d wanted): %d waiting songs come back early", len(items), len(items) + need, len(back))
-        return items + back, [i for i in held if id(i) not in ids]
 
     def summary(self, held: list[Item]) -> dict:
         """What feed.json carries: how many songs and acts wait their turn, and the base cooldown."""
