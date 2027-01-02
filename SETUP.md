@@ -238,14 +238,22 @@ embeds on the site, not deleted / private / age-restricted), and then, song by s
   for its audio track), it is the **original issue** rather than a remaster or deluxe reissue, it is an official upload;
 - swaps a take that **will not play** for a playable upload of the *same* take (YouTube Music's counterpart, else one
   Data API search, every candidate checked to play, embed and be within a few seconds of the original's length);
-- files it in its **verified year**: the song's *earliest* release (a single before its album; a remaster dated by
-  the original), a remix by the remix's own release. Only a **strong** verdict (a recording-level catalogue fact, or
-  two catalogues agreeing) found under the current matching rules moves a song; anything weaker, a catalogue year
-  after the day you filed the song, or a year with no playlist is listed on the Cleanup tab for you to decide.
+- files it in its **year, as the evidence proves it** (`discovery/evidence.py`): the song's *earliest* release (a single
+  before its album; a remaster dated by the original), a remix by the remix's own release, whichever way it has to move.
+  MusicBrainz, Discogs, Deezer, Apple Music, the label's date on YouTube's audio track, the recording's ISRC, the day
+  the station first played it, the day it was filed and the year you filed it in are weighed together: a year **two
+  witnesses name and none contradicts** moves a song. An original never moves to a later year, nor does a new edition
+  of an old version ("US Club Mix", "2023 Remaster"). A move an earlier night made is judged again the same way;
+- **takes back** a replacement that turned out to be another act's song of the same title, and puts your row back;
+- removes nothing while it is in doubt: copies in two years wait until the year is known, two uploads of very different
+  lengths both stay, rows that name no act are left alone, and a copy you put back by hand is yours.
+
+**Nothing waits for you.** What the job is not sure of stays as it is, is listed on the tab with the reason, and is looked
+up again by itself (`cleanup.doubt_recheck_days`, 30); the buttons there are for overruling it.
 
 Every write is the kept copy added first, then the other copies removed by the playlist item id read that night; each
-is logged with its reasons in `data/cleanup_log.json`, the touched playlists are read again to confirm it took, and the
-Cleanup tab shows the night's changes (each removal has **undo**), the questions, and the plan for the next nights.
+is logged with its reasons in `data/cleanup_log.json`, the touched playlists are read again to confirm it took (an addition that did not is made again), and the
+Cleanup tab shows the night's changes (each removal has **undo**), what was left and why, and the plan for the next nights.
 "Looks fine", "the year is right" and "keep the video" on the tab travel with your ratings and are honoured.
 
 The automatic runs only plan until you have run **Actions → Cleanup** once by hand with *Plan only* unticked, so the

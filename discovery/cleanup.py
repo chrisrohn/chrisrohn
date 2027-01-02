@@ -18,16 +18,23 @@ playlists as they are at that moment, and checks every copy with YouTube before 
     Data API search), a video gets its audio track (the pair YouTube Music names, else a song search) — every
     candidate checked with videos.list to play here and embed, to be the same take (editions.same_recording) and,
     for a replacement, to be within a few seconds of the dead copy's length.
- 5. File it in the verified year: the original family by the song's earliest release (years.verdict — a remaster
-    dated by the original, a single before its album), a remix or live take by its own release. Anything released
-    before the earliest year playlist (`youtube_music.first_year`, 1979) files into that one: 1975 → 1979. Only a strong verdict
-    reached under the current matching rules moves a copy; anything weaker is listed for review, never acted on.
- 6. Write: the kept copy is added first, then the other copies are removed — each removal by the playlist item id read
+ 5. File it in its year, as the judge finds it (evidence.py): every catalogue, the ISRC, the label's own date, the day
+    the station first played it and the year the curator filed it in, weighed together. The original by the song's
+    earliest release, a remix or live take by its own. Anything released before the earliest year playlist
+    (`youtube_music.first_year`, 1979) files into that one: 1975 → 1979. A year two witnesses name and none contradicts
+    moves a copy; on a doubt it stays where it is and is looked up again on a later night. A move an earlier night made
+    is judged again like any other, from the year the curator had filed it in.
+ 6. Undo what the job got wrong: a replacement by another act (until 2027-01-02 any "- Topic" upload of the same title
+    would do) is taken out and the curator's own row put back.
+ 7. Write: the kept copy is added first, then the other copies are removed — each removal by the playlist item id read
     tonight, so a copy is never removed twice or by guesswork. Every write goes to data/cleanup_log.json with its
-    reasons (the site can undo a removal from it). Then the touched playlists are read again to confirm the result.
+    reasons (the site can undo a removal from it). Before anything is removed the copy that stays is looked up once
+    more, and afterwards the touched playlists are read again: an addition that did not take is made again.
+
+Nothing waits for the curator. What the job is not sure of stays as it is, is listed with the reason, and is tried again.
 
 Curator decisions travel with the ratings file (data/ratings.json → `cleanup.holds`, pushed by the site): a song marked
-"looks fine" keeps its copies, a "right year" mark keeps it where it is, a row kept as the video stays the video.
+"looks fine" keeps its copies, a "right year" mark keeps it where it is, a row kept as the video stays the video. A copy the curator put back after the job had removed it is theirs: it is left.
 
 Without the three secrets (YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN, see SETUP.md) nothing is written: the
 job plans from the build's scan and publishes the plan, so the Cleanup tab shows what a night would do.
@@ -40,21 +47,25 @@ import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import requests
 
+from . import evidence
 from . import years as Y
 from .editions import FORM_RANK, edition_of, same_recording, song_key
-from .util import CACHE_DIR, DATA_DIR, FIRST_YEAR, SITE_DATA_DIR, Deadline, Http, filing_year, first_year, item_key, log, norm, read_json, utcnow, write_json
+from .release_dates import first_played
+from .util import CACHE_DIR, DATA_DIR, FIRST_YEAR, SITE_DATA_DIR, Deadline, Http, filing_year, first_year, item_key, log, norm, read_json, split_artists, utcnow, write_json
 
 STATE_PATH = DATA_DIR / "cleanup_state.json"
 LEDGER_PATH = DATA_DIR / "cleanup_log.json"
 REPORT_PATH = SITE_DATA_DIR / "cleanup.json"
 PROFILE_PATH = DATA_DIR / "profile.json"
 RATINGS_PATH = DATA_DIR / "ratings.json"
+REOPENED_PATH = DATA_DIR / "cleanup_reopened.json"
 COUNTERPARTS = CACHE_DIR / "counterparts.json"
 ATV = "MUSIC_VIDEO_TYPE_ATV"
 OFFICIAL_TYPES = {ATV, "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"}
@@ -65,8 +76,7 @@ DEFAULTS: dict[str, Any] = {
     "units_per_run": 40000,          # the night's ceiling of Data API units (the project has youtube_music.daily_quota a day)
     "lookup_every_copy": True,       # videos.list on every row every night: nothing is kept or removed on stale facts
     "move_to_verified_year": True,
-    "move_requires": "strong",       # "strong" (years.year_strength) or "any"
-    "move_to_later_year": False,     # a later year than filed is asked about, even with two catalogues agreeing
+    "doubt_recheck_days": 30,        # a year in doubt is looked up again after this
     "replace_unplayable": True,
     "remove_unplayable_without_replacement": False,   # a song is never lost silently: listed for review instead
     "swap_video_for_audio": True,
@@ -82,9 +92,9 @@ DEFAULTS: dict[str, Any] = {
 }
 WHY = {"deleted": "deleted from YouTube", "private": "private", "rejected": "upload rejected", "blocked": "blocked in the region",
        "embed": "the uploader does not allow it to play on other sites", "age": "age-restricted (will not play embedded)", "greyed": "greyed out on YouTube Music"}
-CATS = ("trim", "dupes", "audio", "streamable", "moves", "dead")
-SHOW_ORDER = ("moves", "streamable", "audio", "dead", "trim", "dupes")   # the plan as published: the rare kinds first, so every kind is seen
-CAT_NAME = {"trim": "extra copies trimmed", "dupes": "songs cut to one copy of each take", "audio": "videos swapped for the audio track",
+CATS = ("undo", "moves", "trim", "dupes", "audio", "streamable", "dead")
+SHOW_ORDER = ("undo", "moves", "streamable", "audio", "dead", "trim", "dupes")   # the plan as published: the rare kinds first, so every kind is seen
+CAT_NAME = {"undo": "wrong replacements taken back", "trim": "extra copies trimmed", "dupes": "songs cut to one copy of each take", "audio": "videos swapped for the audio track",
             "streamable": "unplayable tracks swapped for a playable upload", "moves": "songs moved to their verified year", "dead": "unplayable tracks removed"}
 
 
@@ -192,9 +202,20 @@ class YouTube:
             j = self.call("GET", "/videos", 1, params={"part": "snippet,contentDetails,status,statistics", "id": ",".join(batch), "maxResults": 50}) or {}
             for v in j.get("items") or []:
                 out[v["id"]] = facts_of(v, self.region)
-            for vid in batch:
-                out.setdefault(vid, {"missing": True})
+        # left out of an answer is not the same as gone: whatever is missing is asked for once more before it is called deleted
+        gone = [v for v in want if v not in out]
+        for i in range(0, len(gone), 50):
+            j = self.call("GET", "/videos", 1, params={"part": "snippet,contentDetails,status,statistics", "id": ",".join(gone[i:i + 50]), "maxResults": 50}) or {}
+            for v in j.get("items") or []:
+                out[v["id"]] = facts_of(v, self.region)
+        for vid in gone:
+            out.setdefault(vid, {"missing": True})
         return out
+
+    def holds(self, pid: str, vid: str) -> bool:
+        """Is this video in this playlist right now?"""
+        j = self.call("GET", "/playlistItems", 1, params={"part": "id", "playlistId": pid, "videoId": vid, "maxResults": 1}) or {}
+        return bool(j.get("items"))
 
     def insert(self, pid: str, vid: str, position: int | None = None) -> str:
         snippet: dict[str, Any] = {"playlistId": pid, "resourceId": {"kind": "youtube#video", "videoId": vid}}
@@ -248,13 +269,68 @@ def _seconds(iso: str | None) -> int | None:
     return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0) if m and iso and iso != "P0D" else None
 
 
+_RELEASED_ON = re.compile(r"^Released on:\s*(\d{4})-\d{2}-\d{2}", re.M)
+
+
+def credits_of(description: str | None) -> tuple[list[str], int | None]:
+    """(the acts, the year of the label's release date) an audio track's description states: "Provided to YouTube by …",
+    then "Title · Act · Act", later "Released on: 2019-05-10"."""
+    lines = [x.strip() for x in str(description or "").splitlines() if x.strip()]
+    if not lines or not lines[0].startswith("Provided to YouTube by"):
+        return [], None
+    acts = [p.strip() for p in lines[1].split(" · ")[1:] if p.strip()] if len(lines) > 1 else []
+    m = _RELEASED_ON.search(str(description))
+    return acts, int(m.group(1)) if m else None
+
+
+# channels and rows that name nobody: "Release - Topic" is YouTube's for audio tracks it has no artist page for
+_NOBODY = {"", "release", "various artists", "various", "va", "unknown", "unknown artist", "greatest hits", "deleted video", "private video"}
+
+
+def nobody(artist: str | None) -> bool:
+    return norm(artist) in _NOBODY and not re.search(r"[^\w\s.-]", str(artist or ""))      # "!!!" is somebody
+
+
+def _act_keys(names) -> set[str]:
+    out = set()
+    for n in names:
+        if nobody(n):
+            continue
+        for part in [n, *split_artists(n, strict=True)]:
+            k = "".join(norm(part).split()) or str(part).strip().lower()
+            if k:
+                out.add(k)
+    return out
+
+
+def acts_of(artist: str | None, f: dict | None) -> set[str]:
+    """Everybody an upload is credited to: the scan's artist, the audio track's own credits, its "- Topic" channel."""
+    f = f or {}
+    topic = [re.sub(r"\s*-\s*Topic$", "", f.get("channel") or "")] if f.get("topic") else []
+    return _act_keys([artist or "", *(f.get("acts") or []), *topic])
+
+
+def same_act(ours: set[str], f: dict) -> bool:
+    """Is this upload by one of these acts? An audio track has to be credited to one (a spelling apart is the same act:
+    "Djedotronic" / "Djedjotronic"); a video has to name one in its title or channel. Nobody known: no."""
+    theirs = acts_of("", f)
+    if any(a == b or (min(len(a), len(b)) >= 5 and SequenceMatcher(None, a, b).ratio() >= 0.8) for a in ours for b in theirs):
+        return True
+    if f.get("topic"):
+        return False
+    text = f"{f.get('title') or ''} {f.get('channel') or ''}"
+    hay, words = "".join(norm(text).split()), norm(text).split()
+    return any((a in hay) if len(a) > 3 else (a in words or a in text.lower().split()) for a in ours)
+
+
 def facts_of(v: dict, region: str) -> dict:
     """What YouTube says about an upload, as the clean-up weighs it."""
     sn, cd, st = v.get("snippet") or {}, v.get("contentDetails") or {}, v.get("status") or {}
     rr = cd.get("regionRestriction") or {}
     blocked = region in rr["blocked"] if isinstance(rr.get("blocked"), list) else (region not in rr["allowed"] if isinstance(rr.get("allowed"), list) else False)
     channel = sn.get("channelTitle") or ""
-    return {"title": sn.get("title") or "", "channel": channel, "topic": bool(re.search(r"\s-\sTopic$", channel)), "seconds": _seconds(cd.get("duration")),
+    acts, label = credits_of(sn.get("description"))
+    return {"acts": acts, "label": label, "title": sn.get("title") or "", "channel": channel, "topic": bool(re.search(r"\s-\sTopic$", channel)), "seconds": _seconds(cd.get("duration")),
             "published": sn.get("publishedAt"), "views": int((v.get("statistics") or {}).get("viewCount") or 0),
             "embeddable": st.get("embeddable") is not False, "private": st.get("privacyStatus") == "private",
             "rejected": st.get("uploadStatus") in ("rejected", "failed", "deleted"), "blocked": blocked,
@@ -380,7 +456,8 @@ class Song:
 def songs_of(copies: list[Copy]) -> list[Song]:
     groups: dict[tuple[str, str], list[Copy]] = defaultdict(list)
     for c in copies:
-        groups[song_key(c.artist, c.title)].append(c)
+        # a row that names nobody is a song of its own: two of them sharing a title share nothing else
+        groups[song_key(c.artist, c.title) if not nobody(c.artist) else (f"?{c.vid}", c.title)].append(c)
     out = []
     for cs in groups.values():
         first = min(cs, key=lambda c: (c.ed["edition"] != "original", len(c.title)))   # as profile.find_duplicates names the item
@@ -424,19 +501,75 @@ def year_verdict(cache: dict, song: Song, take: str, copies: list[Copy]) -> dict
     return vd
 
 
-def verify_years(songs: list[Song], cache: dict, cfg: dict, http, deadline: Deadline) -> int:
-    """Catalogue lookups (years.lookup_track) for the takes not yet verified under the current rules, the ones the
-    old evidence says sit in the wrong year first, then songs held more than once, then the newest years; last, the verdicts one catalogue gave on its own."""
+@dataclass
+class History:
+    """What the job itself has done (data/cleanup_log.json): the year the curator had filed a take in before a night moved
+    it, and the rows the curator put back after a night had taken them out."""
+    filed: dict[tuple[str, str], int] = field(default_factory=dict)
+    removed: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, ledger: list[dict]) -> History:
+        h = cls()
+        for e in ledger:
+            if e.get("op") == "delete" and e.get("cat") == "moves" and str(e.get("year") or "").isdigit():
+                k = (e.get("key") or "", e.get("take") or "original")
+                day = str(e.get("at") or "")[:10]
+                if k not in h.filed or h._day.get(k) == day:
+                    h.filed[k] = min(int(e["year"]), h.filed.get(k, 9999))
+                    h._day[k] = day
+            row = (e.get("playlistId") or "", e.get("videoId") or "")
+            if e.get("op") == "delete":
+                h.removed[row] = str(e.get("at") or "")
+            elif e.get("op") == "insert":
+                h.removed.pop(row, None)
+        return h
+
+    _day: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
+
+    def put_back(self, c: Copy) -> bool:
+        at = self.removed.get((c.pid, c.vid))
+        return bool(at and c.added and c.added[:19] > at[:19])
+
+
+def judge_year(cache: dict, song: Song, take: str, copies: list[Copy], past: History | None = None) -> tuple[evidence.Judgement, dict]:
+    """(where this take belongs, the cache entry that says so): every witness there is, given to evidence.judge."""
+    key = year_key(song, take, copies)
+    entry = cache.get(key) or {}
+    if nobody(song.artist):
+        return evidence.Judgement(why="nobody is credited with it"), entry
+    if entry.get("v") != Y.CACHE_VERSION or entry.get("m") != Y.MATCH_VERSION or "dates" not in entry:
+        return evidence.Judgement(why="not looked up under the current rules yet"), entry
+    here = [int(c.year) for c in copies if c.year.isdigit()]
+    filed = (past.filed.get((song.key, take)) if past else None) or min(here, default=0)
+    added = min((c.added[:10] for c in copies if c.added), default=None)
+    labels = [c.facts["label"] for c in copies if c.facts and c.facts.get("label")]
+    return evidence.judge(entry.get("found"), filed=filed, variant=take, reissue=any(Y.reissue_of([c.title]).strength == "strong" for c in copies),
+                          played=first_played(key), added=date.fromisoformat(added) if added else None, label=min(labels, default=None)), entry
+
+
+def verify_years(songs: list[Song], cache: dict, cfg: dict, http, deadline: Deadline, past: History | None = None) -> int:
+    """Catalogue lookups (years.lookup_track) for the takes not yet verified under the current rules: first the ones that
+    may sit in the wrong year (the old evidence says so, or a past night moved them: remixes before originals), then
+    songs held more than once, then the newest years; last, the verdicts one catalogue gave on its own and the years
+    still in doubt after `doubt_recheck_days`."""
+    past = past or History()
+    today = utcnow().date()
+    stale = (today - timedelta(days=int(settings(cfg)["doubt_recheck_days"] or 30))).isoformat()
     need = []
     for s in songs:
         for take, cs in s.takes().items():
-            entry = cache.get(year_key(s, take, cs))
-            again = Y.worth_another_look(entry)
-            if entry and entry.get("v") == Y.CACHE_VERSION and entry.get("m") == Y.MATCH_VERSION and not again:
+            if nobody(s.artist):
                 continue
+            entry = cache.get(year_key(s, take, cs))
             old = Y.verdict(entry)
             suspect = bool(old["year"]) and any(c.year != str(old["year"]) for c in cs)
-            need.append((0 if suspect else 2 if again else 1, 0 if len(s.copies) > 1 else 1, -max(int(c.year or 0) for c in cs), s, take, cs))
+            moved = (s.key, take) in past.filed
+            fresh = bool(entry) and entry.get("v") == Y.CACHE_VERSION and entry.get("m") == Y.MATCH_VERSION
+            again = Y.worth_another_look(entry) or (suspect and str((entry or {}).get("at") or "9999") < stale)
+            if fresh and not again and ("dates" in entry or not (suspect or moved)):
+                continue
+            need.append(((0 if take != "original" else 1) if (suspect or moved) else 3 if again else 2, 0 if len(s.copies) > 1 else 1, -max(int(c.year or 0) for c in cs), s, take, cs))
     need.sort(key=lambda t: t[:3])
     looked = 0
     for *_, s, take, cs in need:
@@ -446,7 +579,7 @@ def verify_years(songs: list[Song], cache: dict, cfg: dict, http, deadline: Dead
         ri = Y.reissue_of([s.core] + [x for c in cs for x in (c.title, c.album)]) if take == "original" else Y.Reissue()
         try:
             key = year_key(s, take, cs)
-            cache[key] = {**Y.looked_again(cache.get(key), Y.lookup_track(http, s.artist, title, cfg, reissue=bool(ri.strength))), "seen": utcnow().date().isoformat()}
+            cache[key] = {**Y.looked_again(cache.get(key), Y.lookup_track(http, s.artist, title, cfg, reissue=bool(ri.strength))), "seen": today.isoformat(), "at": today.isoformat()}
         except Exception as exc:  # noqa: BLE001
             log.debug("year lookup failed for %s – %s: %s", s.artist, title, exc)
             continue
@@ -515,6 +648,7 @@ class Fix:
     ops: list[Op]
     keep: dict
     why: list[str]
+    stays: tuple[str, str] | None = None        # (playlist, video) that has to be there before the others go
 
     @property
     def units(self) -> int:
@@ -550,47 +684,37 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
     plan: Plan = ctx["plan"]
     fixes, reviews = [], []
     keep_all = any(f"{k}|keep" in held for k in song.keys)
-    year_ok = any(f"{k}|yearok" in held for k in song.keys)
+    marked = any(f"{k}|yearok" in held for k in song.keys)
     floor = int(ctx.get("first_year") or FIRST_YEAR)
     for take, copies in song.takes().items():
-        vd = year_verdict(ctx["cache"], song, take, copies)
-        released = vd["year"]
-        if released:
-            vd["year"] = filing_year(released, floor)      # 1979 holds everything released in 1979 or before
-        when = f"{released}, filed in {vd['year']}" if released and released != vd["year"] else str(vd["year"])
-        filed = {c.year for c in copies}
-        target, move_note = "", ""
-        if vd["year"] and any(c.year != str(vd["year"]) for c in copies):
-            y = str(vd["year"])
-            trusted = vd["current"] and (vd["strength"] == "strong" or opts["move_requires"] == "any")
-            earliest_added = min((c.added for c in copies if c.added), default=None)
-            if year_ok:
+        # the mark is the song's, and was given for all its takes at once: a take the curator has since asked to have moved
+        # is judged like any other
+        year_ok = marked and not any(f"{k}|{take}" in ctx.get("reopened", ()) for k in song.keys)
+        past: History = ctx.get("past") or History()
+        if any(past.put_back(c) for c in copies):
+            plan.waiting["put back by you: left alone"] += 1
+            continue
+        j, entry = judge_year(ctx["cache"], song, take, copies, past)
+        target, move_note, link = "", "", entry.get("discogs_url") if "Discogs" in j.witnesses else None
+        belongs = str(filing_year(j.year, floor)) if j.sure else ""          # 1979 holds everything released in 1979 or before
+        settled = bool(belongs) and not year_ok and not keep_all
+        if belongs and any(c.year != belongs for c in copies):
+            when = f"{j.year}, filed in {belongs}" if str(j.year) != belongs else belongs
+            if year_ok or keep_all:
                 pass
-            elif not vd["current"]:
-                plan.waiting["year re-check under the current rules"] += 1
-            elif not trusted:
-                if y not in filed:
-                    reviews.append(_review(song, take, "weak-year", f"{vd['source']} says {when}, but nothing corroborates it: check before moving", copies, year=int(y), link=vd.get("link")))
-            elif int(y) > min(int(c.year) for c in copies if c.year.isdigit()) and (vd.get("agree", 0) < 2 or not opts["move_to_later_year"]):
-                # a later year than you filed it in is where catalogues that miss the first release put it (Twin Shadow
-                # "Shooting Holes", 2010, came back 2011; Röyksopp "Running To The Sea", a 2012 single, 2014 from two
-                # catalogues that list only the album): only the curator knows, so it is asked, never moved unattended
-                agreed = "two catalogues agree" if vd.get("agree", 0) >= 2 else "no second catalogue agrees"
-                reviews.append(_review(song, take, "later-year", f"{vd['source']} says {when}, later than you filed it ({agreed}): check before moving",
-                                       copies, year=int(y), link=vd.get("link")))
-            elif earliest_added and int(earliest_added[:4]) < int(released):
-                reviews.append(_review(song, take, "year-after-filing", f"{vd['source']} says {released}, after you filed it ({earliest_added[:10]}): a catalogue error or another song", copies, year=int(y), link=vd.get("link")))
-            elif y not in ctx["playlists"]:
-                # "keep as is" is the only answer the tab offers here (there is nowhere to move it to): once given,
-                # the question is not asked again every night
-                if not keep_all:
-                    reviews.append(_review(song, take, "no-playlist", f"verified {when} ({vd['source']}), and there is no {y} playlist to move it to", copies, year=int(y), link=vd.get("link")))
+            elif belongs not in ctx["playlists"]:
+                settled = False
+                reviews.append(_review(song, take, "no-playlist", f"released {when} ({j.why}), and there is no {belongs} playlist", copies, year=int(belongs), link=link))
             elif opts["move_to_verified_year"]:
-                older = f", released {released}: {y} holds everything from {y} and before" if released != vd["year"] else ""
-                target, move_note = y, f"filed in {y}: {'its own release' if take != 'original' else 'the earliest release of the song'} ({vd['source']}, {vd['strength']}{older})"
+                older = f"; released {j.year}: {belongs} holds everything from {belongs} and before" if str(j.year) != belongs else ""
+                target, move_note = belongs, f"filed in {belongs}: {'its own release' if take != 'original' else 'the earliest release of the song'} ({j.why}{older})"
+        elif not belongs and not year_ok and not keep_all:
+            old = Y.verdict(entry)["year"]
+            if "dates" not in entry and entry and old and any(c.year != str(filing_year(old, floor)) for c in copies):
+                plan.waiting["years to be looked up under the current rules"] += 1
+            elif "dates" in entry and old and any(c.year != str(filing_year(old, floor)) for c in copies):
+                reviews.append(_review(song, take, "year-in-doubt", f"{j.why}: it stays where it is and is looked up again", copies, year=int(filing_year(old, floor) or old), link=link))
         if keep_all:
-            if target:
-                reviews.append(_review(song, take, "held-wrong-year", f"marked fine as it is, but filed outside {target}, its verified year ({vd['source']})", copies, year=int(target), link=vd.get("link")))
             continue
         ranked = sorted(copies, key=lambda c: rank(c, target or c.year, held))
         keep = ranked[0]
@@ -628,12 +752,15 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
         if kept_item is None:
             ops.append(Op("insert", target_pid, target, final_vid, position=keep.pos if keep.pid == target_pid else None,
                           why="added: " + ("; ".join(why) if why else move_note)))
-        waits = 0
+        waits = lengths = 0
         for c in copies:
             if c is kept_item:
                 continue
-            if not move_note and c.year != target and c is not keep and quality(c, held) <= quality(keep, held):
-                waits += 1          # as good a copy in another year: which year is right waits for a verified year
+            if c.year != target and c is not keep and not settled:
+                waits += 1          # a copy in another year says the year may be wrong: nothing goes until it is known
+                continue
+            if c is not keep and c.vid != final_vid and not c.why and c.form == keep.form and c.length and keep.length and c.length >= 60 and min(c.length, keep.length) < 0.6 * max(c.length, keep.length):
+                lengths += 1        # two minutes and six are not one version, whatever their titles say
                 continue
             if c.vid == final_vid and c.pid == target_pid:
                 w = f"the same upload twice in {c.year}: one stays"
@@ -650,13 +777,15 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
             else:
                 w = "another upload of the same take: " + (why[0] if why else "the best copy stays")
             ops.append(Op("delete", c.pid, c.year, c.vid, c.item, why=w))
+        if lengths:
+            plan.waiting["copies of very different lengths: both kept"] += 1
         if waits:
             plan.waiting["copies in two years, kept until the year is verified"] += 1
         if not ops:
             continue
         deletes = [o for o in ops if o.kind == "delete"]
         if len(deletes) > opts["max_removals_per_song"]:
-            reviews.append(_review(song, take, "many-copies", f"{len(deletes)} copies would go: too many to remove unattended", copies))
+            reviews.append(_review(song, take, "many-copies", f"{len(deletes)} copies would go: too many to remove at once", copies))
             continue
         if not cat:
             cat = "moves" if target_pid != keep.pid else ("trim" if all(o.vid == final_vid and o.pid == target_pid for o in deletes) else "dupes")
@@ -664,7 +793,7 @@ def plan_song(song: Song, opts: dict, ctx: dict) -> tuple[list[Fix], list[dict]]
             why.append(move_note)
         fixes.append(Fix(song.key, song.artist, song.core, take, cat, ops, {**keep.ref(), "videoId": final_vid, "year": target,
                                                                             "replacement": swapped.title if swapped else None,
-                                                                            **({"link": vd["link"]} if move_note and vd.get("link") else {})}, why))
+                                                                            **({"link": link} if move_note and link else {})}, why, (target_pid, final_vid)))
     return fixes, reviews
 
 
@@ -680,6 +809,38 @@ def make_plan(songs: list[Song], opts: dict, ctx: dict) -> Plan:
 
 
 # ------------------------------------------------------------------ replacements and audio tracks
+def wrong_replacements(ledger: list[dict], copies: list[Copy], yt: YouTube) -> list[Fix]:
+    """Replacements a past night made with another act's song: the upload is still there, its credits and those of the row
+    it replaced are both known and have nobody in common, and the two are not the same recording under another name
+    (equal to the second). The curator's row goes back in its place; if it cannot play, the next night looks for its own."""
+    here = {(c.pid, c.vid): c for c in copies}
+    nights: dict[tuple, list[dict]] = defaultdict(list)
+    for e in ledger:
+        if e.get("cat") in ("streamable", "audio") and e.get("op") in ("insert", "delete"):
+            nights[(str(e.get("at"))[:10], e.get("key"), e.get("take"))].append(e)
+    pairs = []
+    for es in nights.values():
+        put = next((e for e in es if e["op"] == "insert"), None)
+        took = next((e for e in es if e["op"] == "delete" and put and e["playlistId"] == put["playlistId"]), None)
+        c = here.get((put["playlistId"], put["videoId"])) if put and took else None
+        if c and c.facts and (c.pid, took["videoId"]) not in here:
+            pairs.append((put, took, c))
+    was = yt.videos([took["videoId"] for _, took, _ in pairs]) if pairs else {}
+    out = []
+    for put, took, c in pairs:
+        f = was.get(took["videoId"]) or {}
+        ours = acts_of(put.get("artist"), f)
+        if f.get("missing") or not ours or not acts_of("", c.facts) and not c.facts.get("title") or same_act(ours, c.facts):
+            continue
+        if f.get("seconds") and c.facts.get("seconds") and abs(f["seconds"] - c.facts["seconds"]) <= 1:
+            continue
+        why = f"another act's song of the same title ({c.facts.get('channel') or '?'}): the row it replaced goes back"
+        out.append(Fix(put.get("key") or "", put.get("artist") or "", put.get("title") or "", put.get("take") or "original", "undo",
+                       [Op("insert", c.pid, c.year, took["videoId"], position=c.pos, why=why), Op("delete", c.pid, c.year, c.vid, c.item, why=why)],
+                       {**c.ref(), "videoId": took["videoId"]}, [why]))
+    return out
+
+
 def _close(a: int | None, b: int | None, tol: int) -> bool:
     return a is None or b is None or abs(a - b) <= max(tol, 0.1 * b)
 
@@ -736,6 +897,8 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
         if f is None or unplayable(f):
             continue
         cand = Candidate(a["videoId"], a.get("title") or c.title, f, "YouTube Music")
+        if yt and not same_act(acts_of(c.artist, c.facts), f):
+            continue            # the same title by somebody else
         if kind == "audio":
             # the audio side of this video: the same take, never a shorter form of it, an audio track (an "- Topic"
             # upload), and not a different length by more than a video's intro and outro
@@ -762,14 +925,15 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
         info = yt.videos([a["videoId"] for _, a in recheck])
         for c, a in recheck:
             f = info.get(a["videoId"])
-            if f and not unplayable(f):
+            if f and not unplayable(f) and same_act(acts_of(c.artist, c.facts), f):
                 repl[c.vid] = Candidate(a["videoId"], f["title"], f, "YouTube search")
             else:
-                searched.discard(c.vid)          # the remembered answer no longer plays: searched again below
+                searched.discard(c.vid)          # the remembered answer no longer plays, or is another act's: searched again below
                 cache.pop(f"search:{c.vid}", None)
     if yt and opts["replace_unplayable"]:
         for s, take, c in plan.needs_replacement:
-            if c.vid in repl or c.vid in searched or spent + 101 > int(opts["search_units"]) or deadline.expired or search_until.expired:
+            ours = acts_of(c.artist, c.facts)
+            if not ours or c.vid in repl or c.vid in searched or spent + 101 > int(opts["search_units"]) or deadline.expired or search_until.expired:
                 continue
             q = f"{c.artist} {lookup_title(s, take, [c])}"
             try:
@@ -783,7 +947,7 @@ def gather_candidates(plan: Plan, yt: YouTube | None, cfg: dict, opts: dict, dea
                 log.warning("cleanup: replacement search stopped: %s", exc)
                 break
             ok = [(i, f) for i, f in info.items() if not unplayable(f) and same_recording(_uncredit(f["title"], c.artist), c.title)
-                  and (f["topic"] or norm(c.artist) in norm(f["title"] + " " + f["channel"])) and _close(f.get("seconds"), c.length, tol)]
+                  and same_act(ours, f) and f.get("seconds") and _close(f["seconds"], c.length, tol)]
             ok.sort(key=lambda t: (not t[1]["topic"], not re.search(r"vevo|official", t[1]["channel"], re.I), -t[1]["views"]))
             if ok:
                 repl[c.vid] = Candidate(ok[0][0], ok[0][1]["title"], ok[0][1], "YouTube search")
@@ -822,6 +986,10 @@ def execute(plan: Plan, yt: YouTube, opts: dict, copies: list[Copy], ledger: lis
             stopped = "budget"
             continue
         try:
+            # the copy that stays may have been taken out by hand since the reading: then nothing else goes
+            if fx.stays and not any(o.kind == "insert" for o in fx.ops) and hasattr(yt, "holds") and not yt.holds(*fx.stays):
+                log.info("cleanup: %s – %s: the copy to keep is no longer there; left for another night", fx.artist, fx.title)
+                continue
             for op in fx.ops:
                 if op.kind == "insert":
                     if op.vid in present[op.pid]:
@@ -871,6 +1039,22 @@ def confirm(yt: YouTube, ledger_tonight: list[dict], reread: dict[str, list[dict
     return bad
 
 
+def repair(yt: YouTube, bad: list[dict], ledger: list[dict]) -> list[dict]:
+    """Make the additions that did not take again: the copies they were to replace may be gone already. What is left."""
+    left = []
+    for e in bad:
+        if e["op"] != "insert":
+            left.append(e)
+            continue
+        try:
+            item = yt.insert(e["playlistId"], e["videoId"], None)
+            ledger.append({**e, "at": utcnow().isoformat(timespec="seconds"), "item": item, "why": "added again: the first time did not take; " + str(e.get("why") or "")})
+        except (QuotaSpent, YouTubeError) as exc:
+            log.warning("cleanup: could not add %s again: %s", e["videoId"], exc)
+            left.append(e)
+    return left
+
+
 def after_writes(copies: list[Copy], reread: dict[str, list[dict]], playlists: dict[str, str], cands: dict[str, Candidate], yt: YouTube) -> list[Copy]:
     """The library as it stands after tonight's writes: the playlists written to as just read again, the rest as read
     at the start; a row that was added is named after the copy it replaced (same song) and checked like the others."""
@@ -905,6 +1089,13 @@ def load_holds() -> set[str]:
     if len(holds) < len(marks):
         log.info("cleanup: %d curator holds; %d older automatic marks ignored", len(holds), len(marks) - len(holds))
     return holds
+
+
+def load_reopened() -> set[str]:
+    """Takes ("<song>|<take>") whose "the year is right" mark the curator has withdrawn: on 2027-01-02 they asked for the
+    remixes filed at their original's year to be moved, and most carried that mark from when the job still asked."""
+    data = read_json(REOPENED_PATH, {}) or {}
+    return {str(t) for t in data.get("takes") or []} if isinstance(data, dict) else set()
 
 
 def audit_rows() -> list[dict]:
@@ -1010,21 +1201,28 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
             facts = reader.videos([c.vid for c in copies])
             for c in copies:
                 c.facts = facts.get(c.vid)
+                if nobody(c.artist) and c.facts and c.facts.get("acts"):
+                    c.artist = c.facts["acts"][0]          # "Release - Topic" names nobody; the track's own credits do
     except (QuotaSpent, YouTubeError) as exc:
         log.error("cleanup: could not read the playlists: %s", exc)
         raise
     songs = songs_of(copies)
     cache = Y._load_cache()
+    ledger: list[dict] = read_json(LEDGER_PATH, []) or []
+    past = History.of(ledger)
     minutes = float(opts["year_lookup_minutes"] or 0)
     http = http or Http("cleanup", ttl_hours=72)
-    looked = verify_years(songs, cache, cfg, http, Deadline(minutes)) if minutes > 0 else 0
+    looked = verify_years(songs, cache, cfg, http, Deadline(minutes), past) if minutes > 0 else 0
     if looked and hasattr(http, "save"):
         http.save()
-    ctx = {"holds": holds, "playlists": playlists, "cache": cache, "audio": {}, "replacements": {}, "first_year": first_year(cfg)}
+    ctx = {"holds": holds, "playlists": playlists, "cache": cache, "audio": {}, "replacements": {}, "first_year": first_year(cfg), "past": past, "reopened": load_reopened()}
     first = make_plan(songs, opts, ctx)
     audio, repl, searched = gather_candidates(first, reader, cfg, opts, deadline)
     plan = make_plan(songs, opts, {**ctx, "audio": audio, "replacements": repl, "searched": searched, "final": True})
-    ledger: list[dict] = read_json(LEDGER_PATH, []) or []
+    if reader:
+        undo = wrong_replacements(ledger, copies, reader)
+        keys = {(f.key, f.take) for f in undo}
+        plan.fixes = undo + [f for f in plan.fixes if (f.key, f.take) not in keys]
     n0 = len(ledger)
     result = {"done": {}, "writes": 0, "failed": 0, "stopped": "", "touched": []}
     bad: list[dict] = []
@@ -1033,6 +1231,10 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
         tonight = ledger[n0:]
         reread: dict[str, list[dict]] = {}
         bad = confirm(yt, tonight, reread) if tonight else []
+        if bad:
+            bad = repair(yt, bad, ledger)
+            for pid in {e["playlistId"] for e in ledger[n0:] if e.get("op") == "insert"} & set(reread):
+                reread[pid] = yt.playlist_rows(pid)
         if reread:
             copies = after_writes(copies, reread, playlists, {x.vid: x for x in list(audio.values()) + list(repl.values())}, yt)
         if tonight:
@@ -1049,7 +1251,7 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
         "version": 1, "generated_at": utcnow().isoformat(), "day": today, "mode": mode, "sign_in": sign_in, "channel": state.get("channel_name"), "armed": bool(state.get("armed")), "read_live": reader is not None, "units": reader.units if reader else 0, "budget": int(opts["units_per_run"]),
         "library": {"rows": len(copies), "songs": len(songs), "takes": sum(len(s.takes()) for s in songs), "checked": sum(1 for c in copies if c.facts is not None),
                     "unplayable": sum(1 for c in copies if c.why), "videos": sum(1 for c in copies if not c.audio)},
-        "years": {"looked_tonight": looked, "verified": sum(1 for s in songs for t, cs in s.takes().items() if year_verdict(cache, s, t, cs)["current"])},
+        "years": {"looked_tonight": looked, "verified": sum(1 for s in songs for t, cs in s.takes().items() if judge_year(cache, s, t, cs, past)[0].sure)},
         "done": result["done"], "writes": result["writes"], "failed": result["failed"], "stopped": result["stopped"],
         "unconfirmed": bad[:50], "pending": dict(pending), "waiting": dict(plan.waiting),
         "categories": CAT_NAME, "holds": len(holds), "after": counts,
@@ -1062,7 +1264,7 @@ def run(cfg: dict, *, force: bool = False, plan_only: bool = False, manual: bool
         "recent": [e for e in ledger if e.get("op") in ("insert", "delete")][-int(opts["shown"]):],
     }
     write_json(REPORT_PATH, report, compact=True)
-    log.info("cleanup (%s): %s · %d writes, %d failed, %d units%s · %d left for later nights, %d for review",
+    log.info("cleanup (%s): %s · %d writes, %d failed, %d units%s · %d left for later nights, %d left as they are",
              mode, " · ".join(f"{n} {CAT_NAME[k]}" for k, n in result["done"].items()) or "nothing written", result["writes"], result["failed"],
              yt.units if yt else 0, f" · stopped: {result['stopped']}" if result["stopped"] else "", sum(pending.values()), len(plan.review))
     return report

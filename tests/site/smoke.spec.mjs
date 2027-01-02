@@ -1951,14 +1951,17 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   await expect(box).toBeVisible();
   await expect(box).toContainText("1 songs cut to one copy of each take · 1 writes, 1,234 YouTube units");
   await expect(box).toContainText("Signed in as Indie Discotheque");
-  await expect(box).toContainText("2 fixes for the next nights (2 songs moved to their verified year) · waiting: 5 year re-check under the current rules · 3 for you to decide");
+  await expect(box).toContainText("2 fixes for the next nights (2 songs moved to their verified year) · waiting: 5 year re-check under the current rules · 3 left as they are and looked up again by themselves");
   await expect(page.locator("#cl-quota")).toContainText("~1,234 of");   // the server's spend counts against the same project's quota
-  // a question: the year is right as filed — remembered as a hold the next night honours
+  // nothing waits: what was left is folded away, and can be overruled
+  await expect(box.locator(".cl-nightly-review")).not.toHaveAttribute("open", "");
+  await box.locator(".cl-nightly-review summary").click();
+  // the year is right as filed — remembered as a hold the next night honours
   const q = box.locator('[data-nkey="songT"]');
   await expect(q).toContainText("maybe in the wrong year");
   await q.locator("button[data-nhold]").click();
   await expect(q).toHaveCount(0);
-  await expect(box.locator(".cl-nightly-review summary")).toHaveText("For you to decide (2)");
+  await expect(box.locator(".cl-nightly-review summary")).toHaveText("Left as they are (2)");
   // a copy that will not play and has no replacement: kept as it is
   await box.locator('[data-nkey="songD"] button[data-nhold]').click();
   await expect(box.locator('[data-nkey="songD"]')).toHaveCount(0);
@@ -1966,7 +1969,7 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   await page.click(".tab[data-view=feed]");
   await page.click(".tab[data-view=cleanup]");
   await expect(box.locator(".cl-nightly-review .dupe")).toHaveCount(1);
-  await expect(box).toContainText("1 for you to decide");
+  await expect(box).toContainText("1 left as they are");
   // a move whose row has changed since the report: looked up again by its video instead of failing on the old id
   const mv = box.locator('[data-nkey="songV"]');
   const before = calls.length;   // the page's own reads at start-up are not part of the move
@@ -1976,7 +1979,7 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   const moved = calls.slice(before).filter(c => c.path === "/youtube/v3/playlistItems").map(c => c.method);
   expect(moved).toEqual(["GET", "POST", "DELETE", "GET", "DELETE"]);   // in the target already? add · the stale id · where is it now? · gone
   expect(JSON.parse(calls.find(c => c.method === "POST").body).snippet).toMatchObject({ playlistId: pid2, resourceId: { videoId: "moveA" } });
-  await expect(box).toContainText("every question answered");
+  await expect(box).not.toContainText("left as they are");
   calls.length = 0;
   // undo a removal: added back, and kept from now on
   await box.locator("summary", { hasText: "Recent changes" }).click();
@@ -1988,11 +1991,12 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
   expect(marks.some(m => m.startsWith(`songV|nmoved|original|${y2}|`))).toBe(true);
   // … and neither does a reload, until a newer report is in: then a move that did not hold is asked about again
   await page.reload();
-  await expect(box).toContainText("every question answered");
+  await expect(box).not.toContainText("left as they are");
   await expect(box.locator(".cl-nightly-review")).toHaveCount(0);
   nightly.generated_at = new Date(Date.now() + 60e3).toISOString();
   await page.reload();
   await expect(box.locator(".cl-nightly-review .dupe")).toHaveCount(1);
+  await box.locator(".cl-nightly-review summary").click();
   await expect(box.locator('[data-nkey="songV"]')).toBeVisible();
   expect(errors).toEqual([]);
   await ctx.close();

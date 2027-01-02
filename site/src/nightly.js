@@ -1,11 +1,12 @@
 // @ts-check
 /* The nightly clean-up, as the Cleanup tab shows it: what last night's run on the server changed and why (each
- * removal undoable), what it left for the curator to decide, and what the next nights will do.
+ * removal undoable), what it was not sure of and left as it was, and what the next nights will do. It asks nothing: what
+ * is left is looked up again by itself, and the buttons on it are there to overrule it, not because it waits.
  *
  * The run itself is discovery/cleanup.py (the Cleanup workflow): every year playlist read and every video checked
  * with YouTube, each song cut to one copy of each take — the regular version over a radio edit, the audio track over
- * the video, the original issue over a remaster, a playable upload in place of a dead one — filed in its verified
- * year. It reports to data/cleanup.json. A decision made here ("keep as is", "right year", an undo) is a mark in
+ * the video, the original issue over a remaster, a playable upload in place of a dead one — filed in the
+ * year the evidence proves (discovery/evidence.py). It reports to data/cleanup.json. A decision made here ("keep as is", "right year", an undo) is a mark in
  * settings.dupesDone, travels with the ratings file (github.js → `cleanup.holds`), and the next night honours it.
  *
  * The report is written once a night, so it still lists a question after it has been answered. What is answered is
@@ -23,6 +24,7 @@ import { mark, marked, unmark } from "./dupes.js";
 const LIVE_FOR_MS = 48 * 3600e3;
 /** @type {Record<string, string>} */
 const ISSUE = {
+  "year-in-doubt": "the sources disagree on the year",
   "weak-year": "maybe in the wrong year", "later-year": "a later year, one catalogue only", "year-after-filing": "catalogue year after you filed it", "no-playlist": "no playlist for its year",
   "no-replacement": "will not play, nothing to replace it", "many-copies": "too many copies to remove unattended", "held-wrong-year": "marked fine, but in the wrong year",
 };
@@ -45,7 +47,7 @@ const thumb = vid => `<img class="cthumb" src="https://i.ytimg.com/vi/${esc(vid)
 const open = (vid, pid) => `<a href="https://music.youtube.com/watch?v=${esc(vid)}${pid ? `&list=${esc(pid)}` : ""}" target="_blank" rel="noopener">▶︎</a>`;
 
 /** A question about the year the song is filed in (answered by "the year is right"), not about a copy. @param {Review} r */
-const yearIssue = r => r.issue === "weak-year" || r.issue === "later-year" || r.issue === "year-after-filing" || r.issue === "held-wrong-year";
+const yearIssue = r => r.issue === "year-in-doubt" || r.issue === "weak-year" || r.issue === "later-year" || r.issue === "year-after-filing" || r.issue === "held-wrong-year";
 /** The hold that answers a question: the nightly run reads it from the ratings file and stops asking. @param {Review} r */
 const holdFor = r => `${r.key}|${yearIssue(r) ? "yearok" : "keep"}`;
 /** The mark a move leaves, up to its time: "<song>|nmoved|<take>|<year>|<when>". @param {Review} r */
@@ -72,7 +74,7 @@ export async function renderNightly() {
   const lib = n.library || /** @type {Nightly["library"]} */ ({});
   const review = openReview(n); const asks = openCount(n);
   // a re-render (every thumb, sync and push draws the tab again) must not fold the list back up or lose the place in it
-  const was = /** @type {HTMLDetailsElement | null} */ (box.querySelector(".cl-nightly-review")); const folded = was ? !was.open : false;
+  const was = /** @type {HTMLDetailsElement | null} */ (box.querySelector(".cl-nightly-review")); const folded = was ? !was.open : true;
   const s = n.sign_in || "";
   const why = !s || s === "not set up" ? "it has no YouTube sign-in yet: run <b>Actions → Connect YouTube</b> (SETUP.md §4)"
     : s.startsWith("refused") ? `its YouTube sign-in was refused (expired or revoked): run <b>Actions → Connect YouTube</b> again <span class="muted">(${esc(s.slice(0, 120))})</span>`
@@ -85,8 +87,8 @@ export async function renderNightly() {
   box.innerHTML = `<h3>Nightly clean-up</h3>
     <p class="muted">${head}</p>
     <p class="muted">${lib.rows ? `${lib.rows.toLocaleString()} rows · ${lib.songs.toLocaleString()} songs · ${lib.takes.toLocaleString()} takes${lib.checked ? ` · every copy checked with YouTube (${lib.unplayable.toLocaleString()} will not play here, ${lib.videos.toLocaleString()} videos)` : ""}` : ""}${n.years ? ` · ${n.years.verified.toLocaleString()} takes year-verified under the current rules (${n.years.looked_tonight.toLocaleString()} tonight)` : ""}</p>
-    <p class="muted">${pending ? `${pending.toLocaleString()} fixes ${n.mode === "live" ? "for the next nights" : "planned"} (${Object.entries(n.pending || {}).map(([k, v]) => `${v.toLocaleString()} ${cats[k] || k}`).join(" · ")})` : "Nothing left to fix"}${waiting ? ` · waiting: ${esc(waiting)}` : ""}${asks ? ` · <b><span class="cl-nightly-asks">${asks.toLocaleString()}</span> for you to decide</b>` : n.review_count ? " · every question answered: the next night's run takes it from there" : ""}</p>
-    ${review.length ? `<details class="cl-nightly-review"${folded ? "" : " open"}><summary>For you to decide (<span class="cl-nightly-asks">${asks.toLocaleString()}</span>)</summary><div class="dupes">${review.map(reviewHtml).join("")}</div></details>` : ""}
+    <p class="muted">${pending ? `${pending.toLocaleString()} fixes ${n.mode === "live" ? "for the next nights" : "planned"} (${Object.entries(n.pending || {}).map(([k, v]) => `${v.toLocaleString()} ${cats[k] || k}`).join(" · ")})` : "Nothing left to fix"}${waiting ? ` · waiting: ${esc(waiting)}` : ""}${asks ? ` · <span class="cl-nightly-asks">${asks.toLocaleString()}</span> left as they are and looked up again by themselves` : ""}</p>
+    ${review.length ? `<details class="cl-nightly-review"${folded ? "" : " open"}><summary>Left as they are (<span class="cl-nightly-asks">${asks.toLocaleString()}</span>)</summary><div class="dupes">${review.map(reviewHtml).join("")}</div></details>` : ""}
     ${(n.mode === "live" ? n.recent : []).length ? `<details><summary>Recent changes (${n.recent.length.toLocaleString()}, newest first)</summary><ol class="cl-auto-list">${[...n.recent].reverse().map(changeHtml).join("")}</ol></details>` : ""}
     ${n.plan && n.plan.length ? `<details><summary>${n.mode === "live" ? "Planned for the next nights" : "What a night would do"} (${pending.toLocaleString()})</summary><ol class="cl-auto-list">${n.plan.slice(0, 300).map(p => `<li><span class="flag">${esc(p.cat)}</span> <b>${esc(p.artist)}</b> - ${esc(p.title)}${p.take !== "original" ? ` <span class="muted">(${esc(p.take.replace(/^[a-z]+:/, ""))})</span>` : ""} <span class="muted">· ${esc(p.why.join("; "))}${p.keep && p.keep.link ? ` · <a href="${esc(p.keep.link)}" target="_blank" rel="noopener">Data provided by Discogs</a>` : ""} · ${p.ops.map(o => `${o.op === "insert" ? "add to" : "remove from"} ${esc(o.year)}`).join(", ")}</span></li>`).join("")}</ol></details>` : ""}`;
 }
