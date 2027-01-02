@@ -78,6 +78,9 @@ def _gate(items: list[Item], cfg: dict, profile: dict, c: dict, today: date) -> 
     if model and q.get("enabled", True):
         bar = round(float(q["floor"]) * model.base, 4)
         new_bar = min(bar, round(float(q["new_floor"]) * model.base, 4))
+    # a source whose word alone has meant little (`recency.weak_sources`): what only it vouches for is reserve
+    unproven = set(c.get("weak_sources") or ())
+    weak = lambda i: bool(unproven and i.sources) and {s.split(":")[0] for s in i.sources} <= unproven   # noqa: E731
     ok: list[Item] = []
     reserve: list[Item] = []
     fitting = unfitting = just_out = 0
@@ -89,17 +92,18 @@ def _gate(items: list[Item], cfg: dict, profile: dict, c: dict, today: date) -> 
                 unfitting += 1
                 continue
             fitting += 1
+            alone = why.startswith("your genres") and not ncfg.get("tags_alone", False)
             if "new to the station" not in it.reasons:
                 it.reasons.insert(0, "new to the station")
             if why not in it.reasons and not any(r.startswith("like ") for r in it.reasons):
                 it.reasons.append(why)
-            ok.append(it)
+            (reserve if alone or weak(it) else ok).append(it)
             continue
         p = it.keep_p or 0.0
         recent = (today - start_of(it)).days <= int(q["new_days"])
         just_out += recent and new_bar <= p < bar
-        (ok if p >= (new_bar if recent else bar) else reserve).append(it)
-    stats = {"enabled": bool(bar), "bar": bar, "keep_rate": model.base if model else None, "over_bar": len(ok) - fitting, "just_out": just_out,
+        (ok if p >= (new_bar if recent else bar) and not weak(it) else reserve).append(it)
+    stats = {"enabled": bool(bar), "bar": bar, "keep_rate": model.base if model else None, "over_bar": sum(1 for i in ok if not i.newcomer), "just_out": just_out,
              "fitting": fitting, "unfitting": unfitting, "long_shot_share": float(q["long_shots"]) if bar else 0.0}
     return ok, reserve, stats
 

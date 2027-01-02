@@ -90,22 +90,26 @@ def plan(cfg: dict, profile: dict, cursor: int) -> tuple[list[dict], list[dict],
     return first, (rest + rest)[start:start + min(int(scfg.get("top_artists", 150)), len(rest))], len(rest)     # never the same artist twice in a run
 
 
-def _proof(yt, name: str, page: dict, bid: str, songs: list[str]) -> tuple[str | None, str]:
-    """(whose page this act's is, the song that says so): this one when it lists a song the station knows the act by, else
-    the page of whoever made one of them, None when enough were asked for and nobody did."""
-    from ..editions import edition_of
-    core = lambda t: norm(edition_of(t)["core"])   # noqa: E731
-    mine = {core(s): s for s in songs}
+def _proof(yt, name: str, page: dict, bid: str, songs: list[str]) -> tuple[str, str]:
+    """(whose page this act's is, a song that says so): this one when it lists a song the station knows the act by; else
+    the page of whoever made two of them (or the only one there is to ask for): one alone can be a stray remix on a
+    namesake's page. This one with "" when nobody did."""
+    mine = identity.cores(songs)
     for section in ("songs", "singles", "albums"):
         for r in ((page.get(section) or {}).get("results") or []):
-            if (hit := mine.get(core(r.get("title")))) is not None:
-                return bid, hit
+            if hit := identity.cores([r.get("title")]) & mine:
+                return bid, min(hit)
+    made: dict[str, set[str]] = {}
     for song in songs[:identity.ASK]:
         for r in yt.search(f"{name} {song}", filter="songs", limit=5):
-            act = next((a for a in r.get("artists") or [] if norm(a.get("name")) == norm(name) and a.get("id")), None)
-            if act and core(r.get("title")) == core(song):
-                return act["id"], song
-    return (None if len(songs) >= identity.ENOUGH else bid), ""
+            hit = identity.cores([r.get("title")]) & identity.cores([song])
+            act = next((a["id"] for a in r.get("artists") or [] if norm(a.get("name")) == norm(name) and a.get("id")), None)
+            if act and hit:
+                made.setdefault(act, set()).update(hit)
+    if bid in made or not made:
+        return bid, min(made.get(bid) or {""})
+    best = max(made, key=lambda a: len(made[a]))
+    return (best, min(made[best])) if len(made[best]) >= min(2, len(mine)) else (bid, "")
 
 
 def _look(yt, name: str, row, songs: list[str] | None = None) -> tuple[object, dict | None, str | None]:
@@ -127,8 +131,6 @@ def _look(yt, name: str, row, songs: list[str] | None = None) -> tuple[object, d
         page = yt.get_artist(bid)
         if songs:
             right, proof = _proof(yt, name, page, bid, songs)
-            if right is None:
-                return miss_row(), None, proof
             if right != bid:
                 row, page = right, yt.get_artist(right)
         return row, page, proof

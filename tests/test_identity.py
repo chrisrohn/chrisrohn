@@ -15,6 +15,12 @@ def test_the_station_knows_an_act_by_its_most_played_songs_then_its_playlists():
     assert KNOWN.of("Air") == ["Sexy Boy", "La Femme d'Argent", "Kelly Watch the Stars"] and KNOWN.of("Parcels") == ["Tieduprightnow"] and KNOWN.of("Nobody") == []
 
 
+def test_a_kept_song_makes_its_act_welcome():
+    kept = identity.KnownSongs([["Brandenburg", "Questions", 2, False]], None, {"k": {"decision": "up", "artist": "Brandenburg", "title": "Голограмма"}, "d": {"decision": "down", "artist": "Slove", "title": "Сон"}})
+    new = Item(artist="Brandenburg", title="Петербург", kind="release", release_date=TODAY)
+    assert identity.strangers([new], kept, TODAY) == [new] and identity.strangers([new], KNOWN, TODAY) == [] and kept.of("Slove") == []
+
+
 def _rel(artist, title, days=1, **kw):
     return Item(artist=artist, title=title, kind="release", release=title, release_date=TODAY - timedelta(days=days), sources=["deezer"], **kw)
 
@@ -30,31 +36,34 @@ def test_strangers_of_the_same_name_are_left_out():
 
 
 class Deezer:
+    """Three pages called Air: a namesake the search lists first, one with a stray remix, and the act's."""
     deadline = None
+    fans = {666: 5, 7: 90, 369: 346_395}
+    tops = {666: ["Nobody"], 7: ["Sexy Boy (Remix by X)"], 369: ["Sexy Boy", "Kelly Watch The Stars", "Cherry Blossom Girl"]}
 
-    def __init__(self):
-        self.asked = []
+    def __init__(self, listed=(666, 7, 369)):
+        self.asked, self.listed = [], listed
 
     def get(self, url, params=None, **kw):
-        self.asked.append((url.rsplit("/", 1)[1], (params or {}).get("q")))
+        self.asked.append(url)
         if url.endswith("/search/artist"):
-            return {"data": [{"name": "Air", "id": 666}]}                   # the first of the name: somebody else
-        if (params or {}).get("q") == "AIR Sexy Boy":
-            return {"data": [{"title": "Sexy Boy (Remix by X)", "artist": {"name": "Air", "id": 7}}, {"title": "Sexy Boy", "artist": {"name": "AIR", "id": 369}}]}
-        return {"data": []}
+            return {"data": [{"name": "Air", "id": i, "nb_fan": self.fans[i]} for i in self.listed]}
+        if url.endswith("/top"):
+            return {"data": [{"title": t} for t in self.tops[int(url.split("/")[-2])]]}
+        return {"data": [{"title": "Sexy Boy", "artist": {"name": "AIR", "id": 369}}] if "Sexy Boy" in params["q"] else []}
 
 
-def test_deezer_takes_the_page_of_whoever_made_the_song():
+def test_deezer_takes_the_page_that_shares_the_most_songs_with_the_station():
     from discovery.sources import deezer
-    http, cache = Deezer(), {"air": {"id": 666}}                            # found by name, before songs were asked for
-    assert deezer._artist_id(http, "AIR", cache, KNOWN.of("AIR")) == 369 and cache["air"] == {"id": 369, "by": "Sexy Boy"}
+    http, cache = Deezer(), {"air": {"id": 666}}                            # found by name, before songs were compared
+    assert deezer._artist_id(http, "AIR", cache, KNOWN.of("AIR")) == 369 and cache["air"] == {"id": 369, "shared": 2}
     asked = len(http.asked)
     assert deezer._artist_id(http, "AIR", cache, KNOWN.of("AIR")) == 369 and len(http.asked) == asked      # proved once
-    # three of its songs asked for and nobody made them: the page of that name is another act's
+    assert deezer._artist_id(Deezer((666, 7)), "AIR", {}, KNOWN.of("AIR")) == 369          # not among the names listed: found by its song
+    # nothing to go by, or nothing shared: the page most people follow, as unproved
     cache = {}
-    assert deezer._artist_id(http, "Air", cache, ["a", "b", "c"]) is None and "miss" in cache["air"]
-    # too little to go by: the name has to do
-    assert deezer._artist_id(http, "Air", {}, ["a"]) == 666 and deezer._artist_id(http, "Air", {}, []) == 666
+    assert deezer._artist_id(http, "Air", cache, []) == 369 and cache["air"]["shared"] == 0
+    assert deezer._artist_id(Deezer((666, 7)), "Air", {}, ["a", "b", "c"]) == 7
 
 
 def test_the_youtube_music_watch_leaves_another_acts_page(tmp_path, monkeypatch):
@@ -69,7 +78,7 @@ def test_the_youtube_music_watch_leaves_another_acts_page(tmp_path, monkeypatch)
     class YT:
         def search(self, q, filter=None, limit=None):
             searched.append((q, filter))
-            return [{"title": "Sexy Boy", "artists": [{"name": "AIR", "id": "UCair"}]}] if q == "AIR Sexy Boy" else []
+            return [{"title": q[4:], "artists": [{"name": "AIR", "id": "UCstray" if "Argent" in q else "UCair"}]}]
 
         def get_artist(self, bid):
             return pages[bid]
@@ -80,7 +89,7 @@ def test_the_youtube_music_watch_leaves_another_acts_page(tmp_path, monkeypatch)
     out = yta.fetch(util.load_config(), profile, None)
     assert sorted(i.title for i in out) == ["New Air", "New Jungle"] and not any(i.arrived for i in out)     # its own page, read for the first time: nothing "just arrived"
     stored = util.read_json(yta.CACHE, {})
-    assert stored["ids"] == {"air": "UCair", "jungle": "UCjungle"} and stored["proof"] == {"air": "Sexy Boy", "jungle": "Busy Earnin'"}
-    assert searched == [("AIR Sexy Boy", "songs")]                                                          # Jungle's own page already proved it
+    assert stored["ids"] == {"air": "UCair", "jungle": "UCjungle"} and set(stored["proof"]) == {"air", "jungle"} and all(stored["proof"].values())
+    assert [q for q, _ in searched] == ["AIR Sexy Boy", "AIR La Femme d'Argent", "AIR Kelly Watch the Stars"]                                                          # Jungle's own page already proved it
     yta.fetch(util.load_config(), profile, None)
-    assert len(searched) == 1
+    assert len(searched) == 3

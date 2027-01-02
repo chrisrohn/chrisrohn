@@ -1,14 +1,14 @@
 """Is it that act? Names are shared, and a page found by name alone is often somebody else's.
 
-Measured on Deezer on 2027-01-02, 260 acts the station plays: 4% were watched on another act's page, AIR, Kavinsky,
-Mason and DARE among them, so their releases were missed and strangers' offered instead. The station knows better than
-a name: it knows songs. Whoever made the song it plays by "AIR" is the AIR it means, so the watches look an act up by
-one of its own songs (sources/deezer.py, sources/ytmusic_artists.py) and fall back on the name only for an act with no
+Found on Deezer on 2027-01-02: Justice, Jungle, Robyn, AIR, Kavinsky and some sixty more were watched on a namesake's page, so their releases were missed and strangers' offered instead. The station knows better than
+a name: it knows songs. Of the pages called "AIR", the one holding the songs it plays is the AIR it means, so the
+watches compare them (sources/deezer.py, sources/ytmusic_artists.py) and fall back on the name only for an act with no
 songs to go by.
 
 A right page can still hold strangers, because the stores file several acts of one name together. Two signs give those
 releases away (`strangers`): a title in a script none of the act's songs use (a Cyrillic single by a Swedish band), and
-a flood, more releases in a month than an act makes (the sleep-music page "Frequency": one a day)."""
+a flood, more releases in a month than an act makes (the sleep-music page "Frequency": one a day). Of 23,000 rated
+cards, the first kind had been kept 3 times in 98 and the floods on four pages 0 times in 55."""
 from __future__ import annotations
 
 import unicodedata
@@ -16,26 +16,29 @@ from collections import defaultdict
 from datetime import date
 
 from . import util
+from .editions import edition_of
 from .history import HISTORY_FILE
 from .models import Item
 from .util import log, norm, read_json
 
-ASK = 4                 # of an act's songs, how many are looked for before giving up
-ENOUGH = 3              # with this many looked for and none found, the act is not there: a page of its name is another's
+ASK = 4                 # of an act's songs, how many are searched for to find a page
 FLOOD_DAYS = 30
 FLOOD = 5               # releases in FLOOD_DAYS from which a page is not one act's
 _SCRIPTS = ("CYRILLIC", "HANGUL", "HIRAGANA", "KATAKANA", "CJK", "ARABIC", "HEBREW", "THAI", "DEVANAGARI", "GEORGIAN", "ARMENIAN")
 
 
 class KnownSongs:
-    """The songs the station knows each act by: its play history, the most played first, then the year playlists."""
+    """The songs the station knows each act by: its play history, the most played first, then the year playlists and what
+    the curator kept. A kept song makes its act welcome, whoever it is: the two Cyrillic songs on "Brandenburg"'s page
+    were another act's, and both were kept (2027-01-02)."""
 
-    def __init__(self, rows: list | None = None, entries: list | None = None):
+    def __init__(self, rows: list | None = None, entries: list | None = None, ratings: dict | None = None):
         plays: dict[str, dict[str, int]] = defaultdict(dict)
         for r in rows or []:
             if isinstance(r, (list, tuple)) and len(r) >= 3 and r[0] and r[1]:
                 plays[norm(str(r[0]))].setdefault(str(r[1]), int(r[2] or 0))
-        for e in entries or []:
+        kept = [r for r in (ratings or {}).values() if isinstance(r, dict) and r.get("decision") == "up"]
+        for e in [*(entries or []), *kept]:
             if e.get("artist") and e.get("title"):
                 plays[norm(str(e["artist"]).removesuffix(" - Topic"))].setdefault(str(e["title"]), 0)
         self.songs = {n: sorted(t, key=lambda x: (-t[x], x)) for n, t in plays.items() if n}
@@ -43,10 +46,15 @@ class KnownSongs:
     @classmethod
     def load(cls, profile: dict) -> KnownSongs:
         data = read_json(util.DATA_DIR / HISTORY_FILE, {}) or {}
-        return cls(data.get("rows") if isinstance(data, dict) else None, (profile.get("youtube") or {}).get("entries"))
+        return cls(data.get("rows") if isinstance(data, dict) else None, (profile.get("youtube") or {}).get("entries"), profile.get("ratings"))
 
     def of(self, name: str | None) -> list[str]:
         return self.songs.get(norm(name), [])
+
+
+def cores(titles) -> set[str]:
+    """The songs behind titles, whatever the version: "Hearts on Fire (X Remix)" is "hearts on fire"."""
+    return {c for t in titles if t and (c := norm(edition_of(str(t))["core"]))}
 
 
 def scripts(text: str | None) -> set[str]:

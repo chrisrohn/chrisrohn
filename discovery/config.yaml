@@ -465,7 +465,11 @@ recency:
     - { id: 1y, days: 365, share: 0.65 }
   priority_years: 3        # the remainder can be from any year …
   priority_share: 0.75     # … and this much of it is from the last `priority_years`
-  min_cards: 120           # a shorter day brings in what is under the relevance bar (`quality`), the best of it first
+  min_cards: 80            # a shorter day brings in the reserve: what is under the relevance bar (`quality`), and the two kinds below
+  # What only these sources vouch for is reserve. Of the cards shown 2026-10 → 2027-01-02, those ListenBrainz alone had
+  # found were kept 5% of the time (44 of 934; by your own acts 7%), against 26% for your acts on Deezer alone and 48%
+  # on Bandcamp: it matches a name, and the release is often a namesake's.
+  weak_sources: [listenbrainz]
   floor_cards: 40          # below this the shares give way rather than the feed, and the site says so
   candidates: 500          # places in the YouTube lookups kept for releases of the last three months
   # The day scan: Deezer asked for the exact day of every song that may be recent, before the day is made
@@ -498,7 +502,8 @@ newcomers:
   enabled: true
   share: 0.3               # about 120 of a 400-card day
   candidates: 300          # newcomer candidates carried into YouTube resolution, apart from the vetted acts' slots
-  min_tag_score: 0.3       # a newcomer with only tags to go on needs this much of your tag profile
+  min_tag_score: 0.3       # a newcomer with only tags to go on needs this much of your tag profile …
+  tags_alone: false        # … and is then reserve (recency.min_cards): such cards were kept 3% of the time, Last.fm's similar tracks 17-26%
 
 # ---------- Carry-over: the cards you did not get to (discovery/carryover.py) ----------
 # A day's list is longer than a day's listening, and only a third of unrated cards ever came back by themselves. Every

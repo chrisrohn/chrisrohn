@@ -368,9 +368,9 @@ session that the playlist's owner approved in that browser.
   than by stretching a date: with 60 relevant songs from the last two weeks it is 240 cards. A day that would fall
   under `min_cards` takes the best of what waits under the relevance bar; only under `floor_cards` do the shares give
   way, and the header line says so. The shortlist is the most relevant cards with the same shares, newest first.
-- **An act is its songs, not its name** (`discovery/identity.py`). The Deezer and YouTube Music watches take the page of
-  whoever made a song the station plays by the act; by name alone 4% of the acts checked on 2027-01-02 were watched on
-  somebody else's page (AIR, Kavinsky, Mason…). Where a store files several acts of one name together, a title in a
+- **An act is its songs, not its name** (`discovery/identity.py`). Of the Deezer and YouTube Music pages with an act's
+  name, the watches take the one holding the songs the station plays by it; by name alone, until 2027-01-02, some
+  seventy acts were watched on a namesake's Deezer page (Justice, Jungle, Robyn, AIR…). Where a store files several acts of one name together, a title in a
   script the act never used and a page with five or more releases in a month are left out.
 - **Dates are official release dates** (`discovery/release_dates.py`): the earliest official release of that very
   recording, never the day a blog, a station or a playlist had it. Before the day is made, every song that may be
@@ -539,7 +539,7 @@ Everything lives in `discovery/config.yaml`:
   the station plays needs to join the day (0.6; 0 shows everything), `new_floor` the lower bar for a release out in the last `new_days`, `long_shots` the share of the day drawn from under it to keep the model honest.
 - `recency` — the day's shares by official release date: `shares` (each `days` window with the cumulative `share` of the
   feed that must lie in it), `priority_years` / `priority_share` for the remainder, `min_cards` / `floor_cards` for a
-  thin day, `candidates` places in the YouTube lookups for the last three months' releases, and the day scan
+  thin day, `weak_sources` whose word alone only makes a reserve (ListenBrainz: kept 5% of the time), `candidates` places in the YouTube lookups for the last three months' releases, and the day scan
   (`scans_per_run`, `scan_share` of the time left, `workers`).
 - `sources.radio.log_days` — how far back a build reads the hourly spin log of the SomaFM and DI.FM channels
   (`sources.radio.somafm`, `sources.difm.channels`; add a channel there and the hourly job follows it too).

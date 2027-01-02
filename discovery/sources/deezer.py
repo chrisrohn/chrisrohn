@@ -7,9 +7,9 @@
   * editorial new releases by genre               → GET /editorial/{genre_id}/releases
     (compilations and sped-up / slowed / nightcore / karaoke / tribute / 8-bit knock-offs are skipped)
 
-An act is found by a song of its own, not by its name alone (identity.py): the page of whoever made the song the station
-plays. Ids are cached in data/cache/deezer_artists.json (schema ID_CACHE_VERSION): name → {"id", "by": the song that
-proved it, "" when there was none to ask for}, or {"miss": date} for an act Deezer does not have, retried after
+An act is found by its songs, not by its name alone (identity.py): of the pages with its name, the one whose tracks the
+station plays the most of. Ids are cached in data/cache/deezer_artists.json (schema ID_CACHE_VERSION): name → {"id",
+"shared": how many songs it shares with the station, 0 when the name alone had to do}, or {"miss": date} for an act Deezer does not have, retried after
 util.NEGATIVE_CACHE_DAYS. The artists are asked `workers` at a time, inside
 Deezer's limit of 50 requests in 5 seconds; over it Deezer answers 200 with an error in the body, which is waited out
 (`_get`) and never taken for "no such artist" or "no albums". Look-back: `sources.deezer.days`, else
@@ -25,14 +25,14 @@ from datetime import date, timedelta
 from typing import Any
 
 from .. import identity
-from ..editions import same_recording
 from ..models import Item
 from ..profile import ranked_artists
 from ..util import CACHE_DIR, Http, backfill_since, log, miss_expired, miss_row, norm, parse_date, read_versioned, source_days, write_versioned
 
 API = "https://api.deezer.com"
 ID_CACHE = CACHE_DIR / "deezer_artists.json"
-ID_CACHE_VERSION = 3   # 1: name → id | null (a miss cached for good); 2: misses are {"miss": date}; 3: {"id", "by"}, an id without "by" is unproved
+ID_CACHE_VERSION = 3   # 1: name → id | null (a miss cached for good); 2: misses are {"miss": date}; 3: {"id", "shared"}, an id without "shared" was found by name alone and is checked
+PAGES = 4              # of the pages with an act's name, how many (the most followed first) have their tracks compared
 QUOTA_WAIT = 5.0       # seconds: the window Deezer counts requests in
 BUSY = (4, 700)        # its error codes for "over the quota" and "service busy"; any other is final (an id that is gone)
 KNOCKOFF = re.compile(r"sped.?up|slowed|nightcore|karaoke|tribute|8.?bit", re.I)
@@ -62,32 +62,39 @@ def _get(http: Http, url: str, params: dict) -> dict[str, Any]:
     return data
 
 
-def _by_song(http: Http, name: str, songs: list[str]) -> tuple[int | None, str, int]:
-    """(the page of the act that made one of `songs`, that song, how many were asked for)."""
-    n = norm(name)
-    for k, song in enumerate(songs[:identity.ASK], 1):
-        for tr in _get(http, f"{API}/search", {"q": f"{name} {song}", "limit": 10}).get("data") or []:
-            act = tr.get("artist") or {}
-            if norm(act.get("name")) == n and same_recording(tr.get("title"), song):
-                return act.get("id"), song, k
-    return None, "", min(len(songs), identity.ASK)
+def _by_songs(http: Http, name: str, songs: list[str]) -> tuple[int | None, int]:
+    """(the act's page among those of its name, how many of `songs` its most played tracks hold). The page that shares
+    the most songs with the station is the act's: one song is not enough, a stray remix sits on many a namesake's page.
+    With no song shared, the page most people follow."""
+    n, mine = norm(name), identity.cores(songs)
+    pages = {a["id"]: int(a.get("nb_fan") or 0) for a in _get(http, f"{API}/search/artist", {"q": name, "limit": 25}).get("data") or [] if norm(a.get("name")) == n and a.get("id")}
+    if mine:            # the search of names misses some: the makers of its most played songs are candidates too
+        for song in songs[:identity.ASK if not pages else 1]:
+            for tr in _get(http, f"{API}/search", {"q": f"{name} {song}", "limit": 10}).get("data") or []:
+                act = tr.get("artist") or {}
+                if norm(act.get("name")) == n and act.get("id") and identity.cores([tr.get("title")]) & mine:
+                    pages.setdefault(act["id"], 0)
+    best = (0, -1, None)
+    for aid, fans in sorted(pages.items(), key=lambda p: -p[1])[:PAGES]:
+        shared = len(mine & identity.cores(t.get("title") for t in _get(http, f"{API}/artist/{aid}/top", {"limit": 100}).get("data") or [])) if mine else 0
+        best = max(best, (shared, fans, aid), key=lambda b: b[:2])
+    return best[2], best[0]
 
 
 def _artist_id(http: Http, name: str, cache: dict, songs: list[str] | None = None) -> int | None:
     n = norm(name)
     row = cache.get(n) or {}
-    if row.get("id") and "by" in row:
+    if row.get("id") and "shared" in row:
         return row["id"]
     if row and not row.get("id") and not miss_expired(row):
         return None
     try:
-        aid, song, asked = _by_song(http, name, songs or [])
-        if not aid and asked < identity.ENOUGH:        # nothing, or too little, to go by: the name has to do
-            aid = row.get("id") or next((a.get("id") for a in _get(http, f"{API}/search/artist", {"q": name, "limit": 3}).get("data") or [] if norm(a.get("name")) == n), None)
+        aid, shared = _by_songs(http, name, songs or [])
+        aid = aid or row.get("id")           # nobody listed under the name today: the page known so far stays
     except Exception as exc:  # noqa: BLE001
         log.debug("deezer search %s: %s", name, exc)
         return row.get("id")
-    cache[n] = {"id": aid, "by": song} if aid else miss_row()
+    cache[n] = {"id": aid, "shared": shared} if aid else miss_row()
     return aid
 
 

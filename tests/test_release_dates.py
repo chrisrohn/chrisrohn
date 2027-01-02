@@ -337,6 +337,18 @@ def test_newcomers_hold_their_share_and_must_fit():
     assert all(i.reasons[0] == "new to the station" for i in day if i.newcomer)
 
 
+def test_what_only_a_weak_source_vouches_for_is_reserve():
+    solid = [card(n, 3, sources=["deezer", "listenbrainz"]) for n in range(10)]
+    weak = [card(100 + n, 3, score=9, sources=["listenbrainz"]) for n in range(10)]
+    day, _, _ = recency.compose([*solid, *weak], [], _cfg(), {}, 400, TODAY)
+    assert {i.key for i in day} == {i.key for i in solid}
+    cfg = _cfg(); cfg["recency"]["min_cards"] = 12
+    day, _, q = recency.compose([*solid, *weak], [], cfg, {}, 400, TODAY)
+    assert len(day) == 12 and q["thin_day"] == 2
+    cfg["recency"]["weak_sources"] = []
+    assert len(recency.compose([*solid, *weak], [], cfg, {}, 400, TODAY)[0]) == 20
+
+
 def test_a_day_with_next_to_nothing_new_still_has_a_feed_and_says_so():
     cfg = util.load_config()
     cfg["recency"].update(min_cards=50, floor_cards=20)
