@@ -24,7 +24,7 @@
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "globals": "^17.14.0",
-    "html-validate": "^11.16.2",
+    "html-validate": "^11.30.0",
     "maplibre-gl": "6.23.1",
     "typescript": "^7.0.2"
   },
