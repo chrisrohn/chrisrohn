@@ -121,7 +121,7 @@ def test_years_take_the_earliest_release_never_the_future_and_remixes_their_own(
     assert Y._title_ok("Lovers (Fred Falke remix)", "Lovers (Fred Falke Remix)")
     # a remix's own release group counts for the remix
     rec = {"releases": [{"date": "2019-05-01", "release-group": {"secondary-types": ["Remix"]}}, {"date": "2021-01-01", "release-group": {}}]}
-    assert Y._earliest_from_releases(rec, "remix") == 2019 and Y._earliest_from_releases(rec) == 2021
+    assert Y._earliest_from_releases(rec, "remix") == "2019-05-01" and Y._earliest_from_releases(rec) == "2021-01-01"
     assert Y.verdict({"v": 2, "found": {"musicbrainz": 2020}})["current"] is False
     assert Y.verdict({"v": 2, "m": Y.MATCH_VERSION, "found": {"musicbrainz": 2020}}) == {"year": 2020, "source": "musicbrainz", "strength": "strong", "current": True, "agree": 1}
 
@@ -301,9 +301,9 @@ def test_listenbrainz_is_asked_with_its_token_and_skipped_without_one(monkeypatc
 def test_a_musicbrainz_text_search_alone_is_cross_checked(monkeypatch):
     asked = []
     monkeypatch.setattr(Y, "lb_identify", lambda http, a, t: (None, "no token"))
-    monkeypatch.setattr(Y, "mb_search_year", lambda http, a, t: 2025)
-    monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: (asked.append("deezer"), (2025, None))[1])
-    monkeypatch.setattr(Y, "itunes_year", lambda http, a, t: asked.append("itunes") or 2025)
+    monkeypatch.setattr(Y, "mb_search_date", lambda http, a, t: "2025")
+    monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: (asked.append("deezer"), ("2025-03-07", None))[1])
+    monkeypatch.setattr(Y, "itunes_date", lambda http, a, t: asked.append("itunes") or "2025-03-07")
     monkeypatch.setenv("DISCOGS_TOKEN", "t")
     monkeypatch.setattr(Y, "discogs_master", lambda http, a, t, tok: (asked.append("discogs"), (2025, "https://www.discogs.com/master/1"))[1])
     cfg = util.load_config()
@@ -355,8 +355,8 @@ def test_a_discogs_year_carries_its_page_for_the_attribution(monkeypatch):
 
 def test_a_remix_is_dated_by_its_own_releases_not_its_release_groups_first_date():
     rec = {"releases": [{"date": "2023-05-01", "release-group": {"first-release-date": "2007-01-01", "secondary-types": []}}]}
-    assert Y._earliest_from_releases(rec, "remix") == 2023          # the Prospa remix on a new edition of the 2007 single
-    assert Y._earliest_from_releases(rec) == 2007                   # the original: its group's first issue counts
+    assert Y._earliest_from_releases(rec, "remix") == "2023-05-01"          # the Prospa remix on a new edition of the 2007 single
+    assert Y._earliest_from_releases(rec) == "2007-01-01"                   # the original: its group's first issue counts
 
 
 def test_no_replacement_is_said_only_after_a_search_and_a_search_is_remembered(box):
@@ -421,10 +421,10 @@ def test_the_earliest_release_of_the_song_not_of_the_one_recording_identified(mo
     """Röyksopp "Running To The Sea": the upload is the 2014 album's recording, the song a 2012 single."""
     monkeypatch.setattr(Y, "lb_identify", lambda http, a, t: ({"recording_mbid": "album-rec"}, "matched"))
     monkeypatch.setattr(Y, "mb_recording", lambda http, mbid, own="": (2014, ["GBW231400034"]))
-    monkeypatch.setattr(Y, "mb_search_year", lambda http, a, t: 2012)          # the single is another recording
-    monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: (2014, "GBW231400034"))
-    monkeypatch.setattr(Y, "mb_isrc_year", lambda http, i, own="": 2014)
-    monkeypatch.setattr(Y, "itunes_year", lambda http, a, t: None)
+    monkeypatch.setattr(Y, "mb_search_date", lambda http, a, t: "2012-12-14")          # the single is another recording
+    monkeypatch.setattr(Y, "deezer_lookup", lambda http, a, t: ("2014-11-04", "GBW231400034"))
+    monkeypatch.setattr(Y, "mb_isrc_date", lambda http, i, title: "2014-11-10")
+    monkeypatch.setattr(Y, "itunes_date", lambda http, a, t: None)
     entry = Y.lookup_track(None, "Röyksopp", "Running To The Sea", util.load_config())
     vd = Y.verdict(entry)
     assert vd["year"] == 2012 and vd["strength"] == "strong"                  # the single, two years before the album

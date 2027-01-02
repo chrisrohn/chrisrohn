@@ -5,7 +5,7 @@
 import { state, items, catalogItems, byId, decisionFor, badVideo, hiddenBy, persist, PAGE } from "./state.js";
 import { $, $$, esc, safeUrl, sameName, canShare, shareTrack, copyText, permalink, buzz, announce } from "./dom.js";
 import { isCurator, isSignedIn } from "./auth.js";
-import { yearBadge, fillYearSelect, matchLabel, isMatchReason } from "./years.js";
+import { dateText, dateTitle, yearBadge, fillYearSelect, matchLabel, isMatchReason } from "./years.js";
 import { titleFor } from "./youtube.js";
 import { visibleItems, searchFor, credit, parseQuery, termText, dropTerm, fillSources, buildTime, waitingForToday, sourceLabel } from "./feed.js";
 import { rate, undo, restoreAll } from "./rating.js";
@@ -136,7 +136,7 @@ export function cardFor(it, tpl = $("#card-tpl")) {
 /** The shortlist's tail: how many more the filters would allow, and a way to see them. */
 function showAllNote() {
   const s = document.createElement("div"); s.id = "shortlist-note"; s.className = "more-sentinel shortlist-note";
-  s.innerHTML = `shortlist: top ${lastVis.length} by score · <button type="button" class="linkish" id="show-all">show all ${lastVis.length + state.shortlistHidden}</button>`;
+  s.innerHTML = `shortlist: the ${lastVis.length} most relevant${state.view === "feed" && state.filters.sort === "date" ? ", newest first" : ""} · <button type="button" class="linkish" id="show-all">show all ${lastVis.length + state.shortlistHidden}</button>`;
   $("#show-all", s).addEventListener("click", showAll);
   return s;
 }
@@ -182,7 +182,7 @@ export function renderDeck(vis) {
   state.deckIndex = Math.max(0, Math.min(state.deckIndex, vis.length - 1));
   const it = vis[state.deckIndex];
   const dc = $("#deck-count"); dc.replaceChildren(`${state.deckIndex + 1} / ${vis.length}`);
-  if (state.shortlistHidden && (state.view === "feed" || state.view === "catalog")) { const b = document.createElement("button"); b.type = "button"; b.className = "linkish"; b.textContent = `+${state.shortlistHidden}`; b.title = `shortlist: the top ${vis.length} by score — show all ${vis.length + state.shortlistHidden}`; b.addEventListener("click", showAll); dc.append(" ", b); }
+  if (state.shortlistHidden && (state.view === "feed" || state.view === "catalog")) { const b = document.createElement("button"); b.type = "button"; b.className = "linkish"; b.textContent = `+${state.shortlistHidden}`; b.title = `shortlist: the ${vis.length} most relevant — show all ${vis.length + state.shortlistHidden}`; b.addEventListener("click", showAll); dc.append(" ", b); }
   $("#deck-prev").disabled = state.deckIndex === 0;
   const el = $("#deck-tpl").content.firstElementChild.cloneNode(true);
   el.dataset.id = it.id;
@@ -195,7 +195,7 @@ export function renderDeck(vis) {
   da.addEventListener("click", (/** @type {Event} */ e) => { e.stopPropagation(); openArtist(it.artist); });
   $(".dtitle", el).textContent = it.display_title || it.title;
   $(".release", el).textContent = [it.release_type, it.release && !sameName(it.release, it.title) ? it.release : null].filter(Boolean).join(" · ");
-  $(".date", el).textContent = it.release_date || "";
+  $(".date", el).textContent = dateText(it); $(".date", el).title = dateTitle(it);
   const yb = $(".yearbadge", el);
   if (it._video) {   // the playlist years the song is filed in (a kept song: the year it was kept into), as on its list card
     const years = (it._video.years && it._video.years.length ? it._video.years : [it._video.year]).filter(Boolean);
@@ -249,7 +249,7 @@ function card(it, tpl) {
   if (it.match_kind) { m.textContent = matchLabel(it); m.classList.add(it.match_kind); m.title = `why: open ${it.matched_artist && it.matched_artist !== it.artist ? it.matched_artist : it.artist}`; m.addEventListener("click", (/** @type {Event} */ e) => { e.stopPropagation(); openArtist(it.match_kind === "similar" ? it.artist : (it.matched_artist || it.artist)); }); } else m.remove();
   $(".title", el).textContent = it.display_title || it.title;
   $(".release", el).textContent = [it.release_type, it.release && !sameName(it.release, it.title) ? it.release : null].filter(Boolean).join(" · ");
-  $(".date", el).textContent = it.release_date || "";
+  $(".date", el).textContent = dateText(it); $(".date", el).title = dateTitle(it);
   const yb = $(".yearbadge", el);
   if (it._pick) yb.remove();
   else if (it._video) {   // the playlist years the song is filed in (a kept song: the year it was kept into)
@@ -410,7 +410,7 @@ function fillEmpty(box) {
   }
   const why = [];
   if (state.filters.q) why.push("the search");
-  if (state.filters.onlyRecent) why.push("“new releases only”");
+  if (state.filters.onlyRecent) why.push("“last 12 months only”");
   if (state.filters.onlyNew) why.push("“new today”");
   if (state.filters.onlyKnown) why.push("“known artists”");
   if ((state.filters.sourcesOff || []).length) why.push("the source chips");

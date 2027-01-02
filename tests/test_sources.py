@@ -86,20 +86,6 @@ def test_source_days_falls_back_to_listenbrainz_then_ten():
     assert util.backfill_since({"backfill": {"years": 0}}) is None
 
 
-def test_the_day_has_room_for_the_backfill_it_is_configured_to_make():
-    """The fill aims at the day's size and never past it: `backfill.target` is the day (`ranking.max_items`, about
-    400), a thin day can be filled most of the way from the older releases (`backfill.max`), and rotation takes
-    waiting songs back before the day falls short of it (`rotation.min_cards`). The final list is cut to
-    `max_items` by score, so a fill aimed past the cap would be thrown away, quietly."""
-    live = _cfg()
-    back = live["backfill"]
-    day = live["ranking"]["max_items"]
-    assert back["target"] <= day and back["max"] >= day // 2 and back["min"] <= back["max"]
-    assert live["rotation"]["min_cards"] <= day
-    # …and enough older candidates have to reach resolution to fill a day at all
-    assert back["candidates"] >= back["max"]
-
-
 def test_versioned_cache_helpers(sandbox):
     p = sandbox / "data" / "cache" / "x.json"
     util.write_json(p, {"a": 1}, compact=True)                          # written before stamps existed: version 1
@@ -127,7 +113,7 @@ def test_deezer_negative_cache_migrates_and_expires(sandbox):
             return {"data": []}
         return {"data": [{"title": "New EP", "record_type": "ep", "release_date": TODAY.isoformat(), "id": 5, "link": "https://deezer/5"}]}
 
-    cfg = _cfg(); cfg["sources"]["deezer"]["editorial_genres"] = []; cfg["sources"]["deezer"]["kinds"] = ["direct"]
+    cfg = _cfg(); cfg["sources"]["deezer"]["editorial_genres"] = []; cfg["sources"]["deezer"]["kinds"] = ["direct"]; cfg["sources"]["deezer"]["new_artists"] = 0
     out = deezer.fetch(cfg, PROFILE, Recorder(route))
     assert [i.title for i in out] == ["New EP"] and searched == []       # the hit survived the migration; the fresh miss is not retried
     stored = util.read_json(deezer.ID_CACHE, {})
@@ -209,7 +195,7 @@ def test_deezer_own_days_window_and_editorial_skips(sandbox):
         return {"data": [{"title": "Older EP", "record_type": "ep", "release_date": old, "id": 9}]}
 
     cfg = _cfg(); cfg["sources"]["deezer"]["editorial_genres"] = [85]; cfg["sources"]["deezer"]["days"] = 45
-    cfg["sources"]["deezer"]["kinds"] = ["direct"]; cfg["backfill"] = {"years": 0}
+    cfg["sources"]["deezer"]["kinds"] = ["direct"]; cfg["sources"]["deezer"]["new_artists"] = 0; cfg["backfill"] = {"years": 0}
     out = deezer.fetch(cfg, PROFILE, Recorder(route))
     assert {(i.artist, i.title) for i in out} == {("Jungle", "Older EP"), ("Someone", "Glow")}
     cfg["sources"]["deezer"]["days"] = 10

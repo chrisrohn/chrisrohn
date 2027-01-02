@@ -112,9 +112,10 @@ so the answer is consistent instead of depending on how a blog spelled the title
    registration year is kept as a weak hint.
 4. **Discogs** master-release year (masters represent the original issue; strong for disco/electronic). Needs a
    free Discogs account: Settings → Developers → *Generate new token*, saved as the `DISCOGS_TOKEN` repo secret.
-5. iTunes Search API; then a release date the source itself states (Bandcamp, ListenBrainz, KEXP's album date)
-   or the year YouTube Music's artist page states for a watched release; then the YouTube album year. Blog post
-   and upload dates are only sightings.
+5. iTunes Search API, and the label's own "Released on" date on YouTube's audio track; then a release date the source
+   itself states (Bandcamp, ListenBrainz, KEXP's album date) or the year YouTube Music's artist page states for a watched release; then the YouTube album year. Blog post
+   and upload dates are only sightings and are never evidence; neither is a promo or a bootleg on MusicBrainz. A remix is
+   looked up, matched and dated as that remix at every step, and by **find year** on the site.
 6. Still unsure (no catalogue or store has a date, at most a weak hint): the release date YouTube Music states for
    the upload itself, read from the song's own page (ytmusicapi, no API quota) — a remix that only exists as an
    official video, say. It is a weak hint (`2016 ?` on the badge, the evidence line names it), but a year to file
@@ -360,27 +361,30 @@ session that the playlist's owner approved in that browser.
   copies its own address (`/?t=<id>`), which opens the site on that card; the RSS items carry the same link.
 - A video YouTube refuses to embed here (removed, or the owner blocks embedding) is remembered for a month: the card
   stays, marked *no embed*, and autoplay steps over it.
-- **The last three years are part of every day.** The day is built from the current timeframe first: this year's
-  releases, plus anything dated within `ranking.fresh_days`, plus what nobody dates. Then at least `backfill.min`
-  of the best releases the artist watch found in the last `backfill.years` years join it whenever that many are
-  playable and unrated (on 2026-09-18 those cards were kept 35–40% of the time against 19% for this year's), and
-  when the current timeframe leaves fewer than `backfill.target` playable cards more of them fill the gap (at most
-  `backfill.max` a day). They carry a *filling in from &lt;year&gt;* note, their year badge says *· filling in*, and
-  each files into its own year playlist, so a quiet week works through the back catalogue of the artists and genres
-  you follow instead of showing you 130 cards. Nothing older than that window is ever pulled into the feed — that is
-  what the Catalog tab below is for. The target is set to a day's *rating* appetite (300), not to what the fresh
-  window happens to yield: those older candidates are fetched, scored and resolved on YouTube every run whatever the
-  target says, so raising it costs nothing but keeps what a lower one threw away. `ranking.max_items` has to stay
-  clear of `backfill.target`, or the final cut-by-score drops the fill it just made — a test in
-  `tests/test_sources.py` holds that line.
+- **The day is shared out by official release date, the newest at the top** (`discovery/recency.py`, `recency` in
+  config.yaml). Of the whole feed at least 25% came out in the last two weeks, 50% in the last three months (those
+  two weeks included) and 65% in the last year; the rest is relevant music from any time, three quarters of it from
+  the last three years. Inside each share relevance decides, as before. The shares are kept by sizing the day rather
+  than by stretching a date: with 60 relevant songs from the last two weeks it is 240 cards. A day that would fall
+  under `min_cards` takes the best of what waits under the relevance bar; only under `floor_cards` do the shares give
+  way, and the header line says so. The shortlist is the most relevant cards with the same shares, newest first.
+- **Dates are official release dates** (`discovery/release_dates.py`): the earliest official release of that very
+  recording, never the day a blog, a station or a playlist had it. Before the day is made, every song that may be
+  recent is asked for on Deezer (the earliest single, EP or album holding it) and YouTube Music (the label's own
+  "Released on" date on the audio track); MusicBrainz (official releases only: no promos or bootlegs), Discogs, Apple
+  Music and the source's stated date join them. A single before its album counts as the single; stores a few days
+  apart are settled by the majority; the year playlist is always the date's year. **A remix, a live take or another
+  version is dated by its own release, never by its original's.** Two things overrule any catalogue: the station's
+  scrobble log (a song played in 2014 did not come out in 2026) and an ISRC assigned four or more years before the
+  date (old music delivered again) or, on a remix, after it. A song that fails these, or that nobody can date, waits:
+  the header counts them. The card shows the date; hover for whose word it is.
 - **Acts take turns.** You rate nearly the whole day, so variety is decided by which songs make it: the artist
   watches bring an act's whole recent catalogue every run, and before 2026-10-12 a third of a day's acts had three
   or more songs in it and 108 acts were in the list on three or more days of a week. Now each act puts at most
   `rotation.per_artist` songs in a day (its best), and once you have rated one of its songs (data/ratings.json) the
   rest wait `rotation.cooldown_days`, scaled by the act's keep rate against yours — half as long for an act you keep
-  twice as often, up to `max_scale` times as long for one you mostly skip. The places go to the older releases of
-  acts that have not had a turn lately; a release dated within `new_release_days` never waits; a day still short of
-  `min_cards` takes the best waiting songs back early (*back early: a thin day*). Nothing waiting is lost: it joins
+  twice as often, up to `max_scale` times as long for one you mostly skip. The places go to acts that have not had a
+  turn lately; a release dated within `new_release_days` never waits. Nothing waiting is lost: it joins
   a later day. The feed's header line counts what waits, and `discovery/rotation.py` holds the rules.
 - **Every card plays.** A song becomes a card only once it has its YouTube Music audio track. One with no match, a
   video-only match or an upload whose kind is not known yet is left out of the day rather than shown as a card that
@@ -529,20 +533,20 @@ Everything lives in `discovery/config.yaml`:
   it is tested on (`holdout`) and by how much it must beat the hand-weighted score there (`min_auc_gain`) — when it
   does not, the day is ranked by the score exactly as before, and ⚙ → Stats says so.
 - `quality` — the day's bar: `floor` × your keep rate of the last two weeks is the least chance a card by an act
-  the station plays needs to join the day (0.6; 0 shows everything), `min_cards` the day it is topped up to from
-  just under the bar, `new_floor` the lower bar for a release out in the last `new_days`, `long_shots` the share of the day drawn from under it to keep the model honest.
-- `new_releases.share` — how much of the list, from the top down, is this year's music while the day has it (0.5 =
-  every other card by an act the station plays; `enabled: false` ranks by chance alone).
+  the station plays needs to join the day (0.6; 0 shows everything), `new_floor` the lower bar for a release out in the last `new_days`, `long_shots` the share of the day drawn from under it to keep the model honest.
+- `recency` — the day's shares by official release date: `shares` (each `days` window with the cumulative `share` of the
+  feed that must lie in it), `priority_years` / `priority_share` for the remainder, `min_cards` / `floor_cards` for a
+  thin day, `candidates` places in the YouTube lookups for the last three months' releases, and the day scan
+  (`scans_per_run`, `scan_share` of the time left, `workers`).
 - `sources.radio.log_days` — how far back a build reads the hourly spin log of the SomaFM and DI.FM channels
   (`sources.radio.somafm`, `sources.difm.channels`; add a channel there and the hourly job follows it too).
 - `sources.lastfm_similar.pool_days` / `pool_max` — how long a new-act candidate stays in the pool after a seed
   last named it, and how many the pool holds.
-- `backfill` — the last few years in the day: `years` how far back the artist watch reaches (0 turns it off),
-  `min` how many older cards join every day they exist, `target` how many playable current cards a day should hold
-  before more older ones are used, `max` the most older cards one day may carry, `candidates` how many are carried
-  into YouTube resolution. Older cards say "filling in from &lt;year&gt;" and file into their own year.
+- `backfill` — `years` how far back the artist watch reaches for the older share (0 turns it off), `candidates` how many
+  older releases are carried into YouTube resolution.
 - `sources.listenbrainz_fresh.kinds` / `min_affinity` — which profile acts a ListenBrainz fresh release may be by
-  (the acts you play and the playlist acts with a few songs there; the rest need a tag hit).
+  (the acts you play and the playlist acts with a few songs there; the rest need a tag hit, or to be out in the last `new_days`); `sources.deezer.new_kinds` / `new_artists` /
+  `new_days` do the same on Deezer for the strongest similar and genre acts.
 - `catalog` — the history's review: `history_tracks` (0 = every track ever played), `max_items` (the most cards the
   tab is given), `scrobble_pages_per_run` / `scrobble_minutes` (the scrobble walk), `weights.recent_play`,
   `loved_bonus`, the lookup budgets.
@@ -555,18 +559,17 @@ Everything lives in `discovery/config.yaml`:
   of the daily job; `youtube_music.videos_playlist_id` is the one playlist approved videos go to.
 - `rotation` — acts take turns: `per_artist` songs one act may put in a day, `cooldown_days` its other songs wait
   after you rate one (× `min_scale`–`max_scale` by its keep rate against yours, smoothed by `prior`),
-  `new_release_days` for a release that never waits, `min_cards` below which waiting songs come back early;
+  `new_release_days` for a release that never waits;
   `enabled: false` turns it off.
-- `ranking.max_items` — how many songs a day holds (400), cut by score after the backfill (`backfill.target` aims the
-  fill at it, never past it); `ranking.candidate_slack` — live slots beyond it carried into resolution (100), for
+- `ranking.max_items` — the most songs a day holds (400); `recency` sizes it below that; `ranking.candidate_slack` — live slots beyond it carried into resolution (100), for
   what resolution then folds, drops or hides.
 - `ranking.weights.history` — the station's whole Last.fm history (`discovery/history.py`, read from
   `data/catalog_history.json`): the bonus for an act's all-time plays (full at `profile.history_reference_plays`).
   `profile.history_weight` / `history_min_plays` add every act played that often to the profile as one you play;
   `profile.lastfm_periods` lead with `overall`.
-- `newcomers` — acts the station has never played: `share` of the day they hold (0.3), `max_share` when the vetted
-  acts run short (0.5), `candidates` carried into resolution apart from the vetted acts (300), `min_tag_score` for a
-  newcomer with only tags to go on; spread evenly through the list. `ranking.weights.similar_tracks` scores the fit;
+- `newcomers` — acts the station has never played: `share` of every release-date share they hold (0.3; more where the
+  vetted acts run short), `candidates` carried into resolution apart from the vetted acts (300), `min_tag_score` for a
+  newcomer with only tags to go on. `ranking.weights.similar_tracks` scores the fit;
   `sources.lastfm_similar` finds them (Last.fm's similar tracks to the songs you kept, your picks and the history's
   most played: `seeds_per_run`, `per_seed`, `min_match`).
 - `carryover` — the cards you did not get to: `max_days` they may wait (21) and `max_items` remembered (1,500);

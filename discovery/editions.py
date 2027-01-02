@@ -38,7 +38,7 @@ _RULES: list[tuple[str, re.Pattern[str]]] = [
     ("radio", re.compile(r"^(?:radio\s+(?:edit|mix|version)|single\s+(?:edit|version|mix)|(?:short|7\"?|7\s*inch)\s+(?:edit|version|mix)|edit(?:ed)?(?:\s+version)?|album\s+edit|clean\s+edit)$", re.I)),
     ("extended", re.compile(r"^(?:extended(?:\s+(?:mix|version|edit|club(?:\s+mix)?|play))?|(?:12\"?|12\s*inch)\s+(?:mix|version|edit)|club\s+(?:mix|version|edit)|full\s+length(?:\s+version)?|long\s+version|original\s+extended(?:\s+mix)?|dub(?:\s+(?:mix|version))?)$", re.I)),
     # "<who> Remix", "<who>'s Dub", "<who> Version", "Remix by <who>" — a named other hand on the recording
-    ("remix", re.compile(r"^(?:(?P<who>.+?)\s+(?:remix|rmx|rework|re-work|re-edit|reedit|edit|dub|bootleg|flip|refix|rerub|version|mix|remake|vip|cover|revisions?|re-?write|rub|re-?recording|reprise|interpretation|reinterpretation|remodel|reconstruction|dubplate|treatment|take|extended(?:\s+(?:mix|remix|edit|play))?)|remix(?:\s+by\s+(?P<by>.+))?|remixed\s+by\s+.+|(?P<who2>.+?)\s+remix\b.*|mix\s+by\s+(?P<by2>.+))$", re.I)),
+    ("remix", re.compile(r"^(?:(?P<who>.+?)\s+(?:remix|rmx|rework|re-work|re-edit|reedit|edit|dub|bootleg|flip|refix|rerub|version|mix|remake|vip|cover|revisions?|re-?write|rub|re-?recording|reprise|interpretation|reinterpretation|remodel|reconstruction|dubplate|treatment|take|re-?imagined|re-?imagining|re-?interpreted|reconstructed|mash-?up|re-?touch|re-?werk|redux|redo|extended(?:\s+(?:mix|remix|edit|play))?)|remix(?:\s+by\s+(?P<by>.+))?|remixed\s+by\s+.+|(?P<who2>.+?)\s+remix\b.*|mix\s+by\s+(?P<by2>.+))$", re.I)),
 ]
 _YEAR_ONLY_RE = re.compile(r"^(?:19|20)\d\d$")
 

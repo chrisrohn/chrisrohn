@@ -29,7 +29,7 @@ test("feed renders, filters work, controls unlock, no console errors", async ({ 
   // list view on a desktop viewport; deck mode on a phone
   const cards = page.locator("#list .card");
   expect(await cards.count()).toBeGreaterThan(50);
-  // a first visit shows the shortlist (top 60 by score); the pill counts everything the filters allow
+  // a first visit shows the shortlist (the 60 most relevant); the pill counts everything the filters allow
   const total = Number(await page.locator("#count-feed").innerText());
   expect(await cards.count()).toBe(Math.min(60, total));
   if (total > 60) {
@@ -579,6 +579,65 @@ test("find year: an undated catalog card asks MusicBrainz and fills its year sel
   await expect(card.locator(".find-year")).toHaveText("2010 (1 release)");
   expect(errors).toEqual([]);
   await ctx.close();
+});
+
+test("find year on a remix takes the remix's own release, never its original's", async ({ browser }) => {
+  const feed = await fetch("http://127.0.0.1:8765/data/feed.json").then(r => r.json());
+  const base = feed.items.find(i => i.youtube && i.youtube.videoId);
+  const title = "Blue Monday (Purple Disco Machine Remix)";
+  const item = { ...base, id: "cat-remix", artist: "New Order", title: "Blue Monday", display_title: title, display: `New Order - ${title}`, year: null, year_source: "unknown", year_confidence: "low", original_year: null, reissue_year: null, year_evidence: [], release_date: null, sources: ["lastfm:top tracks"], plays: 12, loved: false, score: 5, reasons: [] };
+  const cat = { generated_at: feed.generated_at, candidates: 1, count: 1, undated: 1, pending: 0, sources: ["lastfm:top tracks"], years: {}, items: [item] };
+  const ctx = await browser.newContext({ serviceWorkers: "block" });
+  await ctx.addInitScript(([hash]) => { localStorage.setItem("id:auth", JSON.stringify({ email: "curator@example.com", name: "Curator", hash })); }, [feed.google.curator_hashes[0]]);
+  const page = await ctx.newPage();
+  await page.route("**/data/catalog.json", r => r.fulfill({ json: cat }));
+  // MusicBrainz lists the original too, files the remix in the 1983 single's group, and knows a promo of it from the year before
+  const group = { "primary-type": "Single", "first-release-date": "1983-03-07" };
+  await page.route("https://musicbrainz.org/ws/2/recording*", r => r.fulfill({ json: { recordings: [
+    { title: "Blue Monday", "artist-credit": [{ name: "New Order" }], releases: [{ title: "Blue Monday", date: "1983-03-07", status: "Official", "release-group": group }] },
+    { title, "artist-credit": [{ name: "New Order" }], releases: [
+      { title: "Blue Monday (promo)", date: "2025-11-01", status: "Promotion", "release-group": group },
+      { title: "Blue Monday (Remixes)", date: "2026-12-18", status: "Official", "release-group": { ...group, "secondary-types": ["Remix"] } }] },
+  ] } }));
+  const errors = await open(page, "/?view=catalog");
+  const card = page.locator('.card[data-id="cat-remix"]');
+  await card.locator(".find-year").click();
+  await expect(card.locator(".year")).toHaveValue("2026");
+  expect(errors).toEqual([]);
+  await ctx.close();
+});
+
+test("the feed opens newest official release first, and its shortlist keeps the day's shares", async ({ page }) => {
+  // a browser that saved the old defaults (by score, older songs hidden) gets the new ones once
+  await page.addInitScript(() => { if (!localStorage.getItem("seeded")) { localStorage.setItem("seeded", "1"); localStorage.setItem("id:filters", JSON.stringify({ sort: "score", onlyRecent: true, shortlist: true })); } });
+  const day = 86400e3, iso = n => new Date(Date.now() - n * day).toISOString().slice(0, 10);
+  await page.route("**/data/feed.json", async r => {
+    const j = await (await r.fetch()).json();
+    const base = j.items.find(i => i.youtube && i.youtube.videoId);
+    // 200 cards, 25 / 25 / 15 / 35%; the older ones score highest, and `rank` deals them as the build does
+    const mix = n => { const k = n % 20; return k < 5 ? ["2w", iso(n % 14)] : k < 10 ? ["3m", iso(15 + n % 70)] : k < 13 ? ["1y", iso(100 + n)] : ["older", n % 2 ? "2011" : iso(600 + n)]; };
+    j.items = Array.from({ length: 200 }, (_, n) => { const [tier, release_date] = mix(n); return { ...base, id: `c${n}`, artist: `Act ${n}`, title: `Song ${n}`, display_title: `Song ${n}`, date_kind: undefined, release_date, date_source: "Deezer", date_confidence: "high", year: Number(release_date.slice(0, 4)), tier, rank: n + 1, score: tier === "older" ? 9 : 1, sources: ["deezer"], youtube: { ...base.youtube, videoId: `v${n}` } }; });
+    j.count = 200;
+    j.recency = { enabled: true, kept: true, short: false, undated: 7, shares: [{ id: "2w", days: 14, target: 0.25, count: 50, share: 0.25 }, { id: "3m", days: 92, target: 0.5, count: 50, share: 0.5 }, { id: "1y", days: 365, target: 0.65, count: 30, share: 0.65 }, { id: "older", days: null, target: 1, count: 70, share: 1 }] };
+    await r.fulfill({ json: j });
+  });
+  const errors = await open(page);
+  await expect(page.locator("#meta")).toContainText("25% from the last 2 weeks, 50% from the last 3 months, 65% from the last year");
+  await expect(page.locator("#meta")).toContainText("7 wait for a confirmed release date");
+  await expect(page.locator("#sort")).toHaveValue("date");
+  const ids = await page.locator("#list .card").evaluateAll(els => els.map(e => Number(e.dataset.id.slice(1))));
+  expect(ids.length).toBe(60);
+  expect(Math.max(...ids)).toBe(59);                                            // the sixty the build ranks first …
+  const key = n => { const k = n % 20; return k < 5 ? iso(n % 14) : k < 10 ? iso(15 + n % 70) : k < 13 ? iso(100 + n) : n % 2 ? "2011-01-01" : iso(600 + n); };
+  const dates = ids.map(key);
+  expect(dates).toEqual([...dates].sort().reverse());                           // … in the order of their release dates
+  expect(dates.filter(d => d >= iso(14)).length).toBe(15);
+  await expect(page.locator("#list .card .date").first()).toHaveText(new Date(`${dates[0]}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }));
+  await expect(page.locator("#list .card .date").first()).toHaveAttribute("title", /official release date: .* · Deezer ✓/);
+  await page.check("#only-recent");
+  await expect.poll(() => page.locator("#list .card").count()).toBe(60);
+  expect(Number(await page.locator("#count-feed").innerText())).toBe(130);
+  expect(errors).toEqual([]);
 });
 
 test("the Cleanup tab: the duplicate report, filters, and the bulk button once a year is chosen", async ({ browser }) => {
@@ -1942,8 +2001,7 @@ test("Cleanup: the nightly clean-up's report — last night's changes undoable, 
 test("a day ranked by the keep model: the chance on the card, the day's yield, the Last.fm notice and the Stats report", async ({ page }) => {
   await page.route("**/data/feed.json", async r => {
     const j = await (await r.fetch()).json();
-    // backfill: the day's committed feed decides each card's year, and "new releases only" (on by default) must not hide one of these twelve
-    j.items = j.items.filter(i => i.youtube && i.youtube.videoId).slice(0, 12).map((it, n) => ({ ...it, newcomer: false, carried: null, backfill: true, p: n === 3 ? 0.04 : 0.62 - n * 0.03, score: n === 3 ? 0.4 : 6.2 - n * 0.3, ...(n === 3 ? { long_shot: true, reasons: ["a long shot: shown to keep the ranking honest"] } : {}) }));
+    j.items = j.items.filter(i => i.youtube && i.youtube.videoId).slice(0, 12).map((it, n) => ({ ...it, newcomer: false, carried: null, date_kind: "release", release_date: `2026-12-${30 - n}`, p: n === 3 ? 0.04 : 0.62 - n * 0.03, score: n === 3 ? 0.4 : 6.2 - n * 0.3, ...(n === 3 ? { long_shot: true, reasons: ["a long shot: shown to keep the ranking honest"] } : {}) }));
     j.count = j.items.length;
     j.model = { outcomes: 17158, kept: 4100, since: "2026-09-20", holdout: 3432, holdout_from: "2026-11-18", auc: 0.727, auc_score: 0.654, top_half_keeps: 0.74, top_half_keeps_score: 0.67, base: 0.221, features: 53,
       calibration: [{ n: 686, said: 0.07, kept: 0.06 }, { n: 686, said: 0.15, kept: 0.14 }, { n: 686, said: 0.24, kept: 0.2 }, { n: 687, said: 0.36, kept: 0.3 }, { n: 687, said: 0.6, kept: 0.53 }],

@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any
 
-from .util import format_credit, format_title, item_key, norm, norm_track, parse_credit
+from .util import earliest_iso, format_credit, format_title, iso_start, item_key, norm, norm_track, parse_credit
 
 
 @dataclass
@@ -18,7 +18,8 @@ class Item:
     remix_kind: str | None = None
     release: str | None = None       # album/EP name when known
     release_type: str | None = None  # Album / EP / Single
-    release_date: date | None = None
+    release_date: date | None = None # the day a source states (date_kind "release") or noticed it ("sighting"); the official date is `released`
+    stated: dict[str, str] = field(default_factory=dict)   # every release date a source stated, by source, as precisely as it was ("2026-12")
     stated_year: int | None = None   # the source knows only a year (YouTube Music artist page); a release_date beats it
     date_kind: str = "release"       # "release" = the source states the release date; "sighting" = post/upload/airplay date
     tags: list[str] = field(default_factory=list)
@@ -30,9 +31,17 @@ class Item:
     editorial: bool = False          # surfaced by a curated human feed
     blurb: str | None = None
     backfill: bool = False           # an older release pulled in because the current timeframe ran thin (build.py)
+    # the official release date (release_dates.settle): "2026-12-18", or as much of it as anyone knows, always inside `year`
+    released: str | None = None
+    released_source: str | None = None
+    released_confidence: str | None = None  # "high" (two catalogues, or MusicBrainz) | "medium" (one) | "low"
+    date_doubt: str | None = None           # what contradicts the date; a doubted song is never counted as new
+    date_checked: bool = False              # somebody other than the source that found it was asked
+    tier: str | None = None                 # the share of the day it counts toward (recency.py): "2w" | "3m" | "1y" | "older"
+    rank: int | None = None                 # its place by relevance with the shares kept: the first N are the site's shortlist
     # filled in by resolve/score
     year: int | None = None                 # best year for filing into "<year> | Indie Discotheque"
-    year_source: str | None = None          # "musicbrainz-recording" | "release-date" | "youtube" | "feed-date" | "unknown"
+    year_source: str | None = None          # "musicbrainz-recording" | "release-date" | "youtube" | "unknown"
     year_confidence: str | None = None      # "high" | "medium" | "low"
     year_evidence: list[str] = field(default_factory=list)   # every year the catalogues reported, e.g. "MusicBrainz recording: 2009"
     original_year: int | None = None        # set when MusicBrainz knows an earlier release than the feed date (reissue)
@@ -53,6 +62,10 @@ class Item:
     keep_p: float | None = None      # how likely the card is to be kept (model.py); None when no model ranked the day
     long_shot: bool = False          # under the day's bar, shown anyway: one of the few that keep the model honest (build.quality_day)
 
+    def __post_init__(self) -> None:
+        if self.release_date and self.date_kind == "release" and not self.stated:
+            self.stated = {(self.sources[0].split(":")[0] if self.sources else "source"): self.release_date.isoformat()}
+
     def normalize_credit(self) -> Item:
         """Apply Rohn Standard Notation: pull feat./remix info out of raw artist + title into fields."""
         p = parse_credit(self.artist, self.title)
@@ -67,8 +80,10 @@ class Item:
         return self
 
     def new_since(self) -> date | None:
-        """The day this release came out, as well as anyone knows: the date a source states, else the day it appeared
-        on the act's YouTube Music page. A sighting (a blog post, a radio play) says nothing about it: None."""
+        """The day this release came out, as well as anyone knows: the settled date, else the one a source states, else the
+        day it appeared on the act's YouTube Music page. A sighting (a blog post, a radio play) says nothing: None."""
+        if self.released and len(self.released) == 10:
+            return iso_start(self.released)
         return self.release_date if self.release_date and self.date_kind == "release" else self.arrived
 
     @property
@@ -111,9 +126,13 @@ class Item:
         self.blurb = self.blurb or other.blurb
         self.editorial = self.editorial or other.editorial
         self.listen_count = max(self.listen_count, other.listen_count)
-        # a real release date always beats a blog-post / upload sighting date; among equals keep the newest
+        for k, v in other.stated.items():
+            self.stated[k] = earliest_iso([self.stated.get(k), v]) or v
+        # a real release date always beats a blog-post / upload sighting date; of two release dates the first release
+        # counts (a re-delivery is not a new song), of two sightings the latest
         if other.release_date and (not self.release_date or (other.date_kind == "release" and self.date_kind != "release")
-                                   or (other.date_kind == self.date_kind and other.release_date > self.release_date)):
+                                   or (other.date_kind == self.date_kind
+                                       and (other.release_date < self.release_date if self.date_kind == "release" else other.release_date > self.release_date))):
             self.release_date, self.date_kind = other.release_date, other.date_kind
         for f in other.featuring:
             if f.lower() not in {x.lower() for x in self.featuring}:

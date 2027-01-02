@@ -153,41 +153,6 @@ def _card(n: int, p: float, **kw) -> Item:
     return it
 
 
-def test_quality_day_cuts_where_the_keeps_stop_and_keeps_a_few_long_shots():
-    from discovery import build
-
-    cfg = _cfg()
-    cfg["quality"] = {"floor": 0.6, "min_cards": 10, "long_shots": 0.1}
-    cfg["newcomers"] = {"enabled": True, "share": 0.25}
-    items = [_card(n, 0.4) for n in range(20)] + [_card(100 + n, 0.05) for n in range(30)]
-    today = date(2026, 12, 4)
-    day, q, size = build.quality_day(list(items), cfg, {"model": StubModel(), "history": None}, 400, today)
-    assert q == {"enabled": True, "bar": 0.15, "keep_rate": 0.25, "over_bar": 20, "just_out": 0, "thin_day": 0, "long_shots": 2, "held": 28}
-    assert size == 22 and len(day) == 22                                        # nobody is a newcomer without a history: the day is the vetted cards
-    shots = [i for i in day if i.long_shot]
-    assert len(shots) == 2 and all(i.keep_p == 0.05 and "a long shot: shown to keep the ranking honest" in i.reasons for i in shots)
-    again, _, _ = build.quality_day([_card(n, 0.4) for n in range(20)] + [_card(100 + n, 0.05) for n in range(30)], cfg, {"model": StubModel(), "history": None}, 400, today)
-    assert {i.key for i in again if i.long_shot} == {i.key for i in shots}       # a rebuild of the day draws the same ones
-    other, _, _ = build.quality_day([_card(n, 0.4) for n in range(20)] + [_card(100 + n, 0.05) for n in range(30)], cfg, {"model": StubModel(), "history": None}, 400, today + timedelta(days=1))
-    assert {i.key for i in other if i.long_shot} != {i.key for i in shots}       # the next day draws others
-
-
-def test_quality_day_tops_up_a_thin_day_and_does_nothing_without_a_model():
-    from discovery import build
-
-    cfg = _cfg()
-    cfg["quality"] = {"floor": 0.6, "min_cards": 8, "long_shots": 0.0}
-    items = [_card(n, 0.4) for n in range(5)] + [_card(100 + n, 0.14 - n * 0.01) for n in range(10)]
-    day, q, size = build.quality_day(items, cfg, {"model": StubModel(), "history": None}, 400, date(2026, 12, 4))
-    assert q["over_bar"] == 5 and q["thin_day"] == 3 and q["held"] == 7 and q["long_shots"] == 0 and size == 8
-    back = [i for i in day if "under the usual bar: a thin day" in i.reasons]
-    assert sorted(i.keep_p for i in back) == pytest.approx([0.12, 0.13, 0.14])                  # the best of what is under the bar
-    same, q, size = build.quality_day(items, cfg, {"history": None}, 400)
-    assert same is items and q == {"enabled": False} and size == 400
-    cfg["quality"] = {"enabled": False}
-    assert build.quality_day(items, cfg, {"model": StubModel()}, 400)[1] == {"enabled": False}
-
-
 def test_the_public_card_carries_its_chance_and_health_names_a_refused_lastfm():
     from discovery import build
 

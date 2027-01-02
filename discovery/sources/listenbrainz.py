@@ -5,6 +5,8 @@ Returns every release MusicBrainz knows about in the window (thousands). We keep
 the configured `kinds` with at least `min_affinity` (by MBID or name; the default is the acts you play and the acts
 in your playlists with more than a song or two there — a release by a similar or genre artist, or by an act with
 one song in the library, was kept 5–8% of the time against 27% for the rest), or that carry matching tags.
+A release out in the last `new_days` passes by any act of the profile: the feed's newest share needs the supply, and
+what makes a card of it is decided later (recency.py).
 """
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
     tag_w = profile["tags"]
     min_listens = int(scfg.get("min_listen_count", 0))
     kinds = set(scfg.get("kinds") or DEFAULT_KINDS)
+    new_days = int(scfg.get("new_days", 0) or 0) or -1
     min_aff = float(scfg.get("min_affinity", 0) or 0)
     cutoff = date.today() - timedelta(days=days)
     out: list[Item] = []
@@ -56,7 +59,8 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
             continue
         mbids = [m for m in (r.get("artist_mbids") or []) if m]
         tags = [norm(t) for t in (r.get("release_tags") or []) if t]
-        matched = wanted(profile, credit, mbids, kinds, min_aff)
+        brand_new = bool(rd) and (date.today() - rd).days <= new_days
+        matched = wanted(profile, credit, mbids, {"direct", "saved", "similar", "genre"} if brand_new else kinds, 0.0 if brand_new else min_aff)
         tag_hit = sum(tag_w.get(t, 0) for t in tags) > 0.25
         listens = int(r.get("listen_count") or 0)
         if not matched and not tag_hit:

@@ -8,7 +8,7 @@ import { refreshRecent } from "./youtube.js";
 import { render, deckOn, focusCard } from "./render.js";
 import { scoreOf, invalidateRank } from "./rank.js";
 import { loadVideos, reconcileVideos, videoItems } from "./videos.js";
-import { fileYear, yearLabel } from "./years.js";
+import { dateKey, fileYear, releasedWithin, yearLabel } from "./years.js";
 import { showBuildStatus } from "./buildstatus.js";
 
 /** @typedef {import("./types").FeedItem} FeedItem */
@@ -161,22 +161,24 @@ export function buildTime() { const g = state.feed?.generated_at; return g ? new
 export function renderMeta() {
   const f = /** @type {import("./types").Feed} */ (state.feed);
   const when = buildTime();
-  // what the day is made of: the current timeframe, and what the build filled in from earlier years when it ran thin
-  const fill = f.backfill ? ` · ${f.backfill} filling in from earlier years` : "";
+  // what the day is made of, by official release date (discovery/recency.py): each share counts everything newer
+  const r = f.recency?.enabled ? f.recency : null;
+  const named = /** @type {Record<string, string>} */ ({ "2w": "last 2 weeks", "3m": "last 3 months", "1y": "last year" });
+  const shares = r ? " · " + r.shares.filter(s => s.days).map(s => `${Math.round(100 * s.share)}% from the ${named[s.id] || `last ${s.days} days`}`).join(", ") + (r.kept ? "" : " (too few new releases today)") : "";
+  const undated = r?.undated ? ` · ${r.undated} wait for a confirmed release date` : "";
   // songs held back so other acts get a turn (discovery/rotation.py): by acts rated lately, or past the day's quota per act
   const turns = f.rotation?.waiting ? ` · ${f.rotation.waiting} by ${f.rotation.acts} recent acts wait their turn` : "";
-  // this year's releases, dealt in from the top (discovery/new_releases.py), and more songs from releases you kept (sources/kept_releases.py)
-  const current = f.current ? ` · ${f.current} from this year` : "";
+  // more songs from releases you kept (sources/kept_releases.py)
   const more = f.from_kept ? ` · ${f.from_kept} more from releases you kept` : "";
   // unrated cards from earlier days, back in today's list (discovery/carryover.py)
   const carried = f.carried ? ` · ${f.carried} still waiting from earlier days` : "";
   // acts new to the station, spread through the day (discovery/newcomers.py)
   const fresh = f.newcomers?.shown ? ` · ${f.newcomers.shown} by acts new to the station` : "";
-  // the keep model's reading of the day (discovery/model.py, build.quality_day): what it should yield, and what waits under the bar
+  // the keep model's reading of the day (discovery/model.py, recency.py): what it should yield, and what waits under the bar
   const q = f.quality?.enabled ? f.quality : null;
   const yieldOf = q?.expected_keeps ? ` · ≈ ${Math.round(q.expected_keeps)} keeps expected` : "";
   const held = q?.held ? ` · ${q.held} under a ${Math.round(100 * (q.bar || 0))}% chance wait` : "";
-  $("#meta").textContent = `${f.count} candidates${yieldOf}${held}${current}${fresh}${more}${fill}${carried}${turns} · ${f.new_today} new today · built ${when ? relTime(when) : "?"} · profile: ${f.profile?.counts?.direct ?? "?"} artists + ${f.profile?.counts?.similar ?? "?"} similar + ${f.profile?.counts?.genre ?? 0} from your genres`;
+  $("#meta").textContent = `${f.count} candidates${shares}${yieldOf}${held}${undated}${fresh}${more}${carried}${turns} · ${f.new_today} new today · built ${when ? relTime(when) : "?"} · profile: ${f.profile?.counts?.direct ?? "?"} artists + ${f.profile?.counts?.similar ?? "?"} similar + ${f.profile?.counts?.genre ?? 0} from your genres`;
   // Last.fm refusing the station's key: the profile is carried from its last good build and the newcomer source is dry
   const lf = f.profile?.lastfm; const notice = $("#notice");
   notice.hidden = !(lf && lf.ok === false);
@@ -320,9 +322,16 @@ function computeVisible(view) {
   const res = { list: listFor(view), hidden: 0 };
   const f = state.filters;
   const sortKey = view === "catalog" ? f.catSort : f.sort;
-  if ((view === "feed" || view === "catalog") && f.shortlist && (sortKey === "score" || !sortKey) && !f.q) {
+  const byDate = view === "feed" && sortKey === "date";
+  if ((view === "feed" || view === "catalog") && f.shortlist && (sortKey === "score" || !sortKey || byDate) && !f.q) {
     const n = Math.max(10, Number(state.settings.shortlistSize) || 60);
-    if (res.list.length > n) { res.hidden = res.list.length - n; res.list = res.list.slice(0, n); }
+    if (res.list.length > n) {
+      res.hidden = res.list.length - n;
+      // by date, the shortlist is the n most relevant cards in the order of the list: the build ranks them so that any
+      // number of them holds the day's shares of new releases (discovery/recency.py)
+      const top = byDate ? new Set(res.list.slice().sort((a, b) => (a.rank || 1e9) - (b.rank || 1e9) || scoreOf(b) - scoreOf(a)).slice(0, n)) : null;
+      res.list = top ? res.list.filter(i => top.has(i)) : res.list.slice(0, n);
+    }
   }
   if (view === "feed" || view === "catalog") state.shortlistHidden = res.hidden;
   if (memo.size > 8) memo.delete(/** @type {string} */ (memo.keys().next().value));
@@ -369,25 +378,22 @@ function listFor(view) {
     return list.sort(ccmp[f.catSort] || ccmp.score);
   }
   const today = state.feed?.generated_at?.slice(0, 10);
-  // "new releases only" keeps this year, last year and whatever the build deliberately filled in from (recent_since)
-  const oldest = Math.min(state.feed?.recent_since ?? new Date().getFullYear() - 1, new Date().getFullYear() - 1);
   const list = items().filter(i => {
     if (hiddenBy(i)) return false;
     if (terms.length && !matches(i, terms)) return false;
     if (!(i.sources || []).some(sourceOn)) return false;
     if (f.onlyNew && i.first_seen !== today) return false;
     if (f.onlyKnown && !i.match_kind) return false;
-    // a reissue out this year stays in "new releases only" (it is filed under the original year, but it is new)
-    if (f.onlyRecent && !i.backfill && !(i.reissue_year && i.reissue_year >= oldest) && Number.isFinite(i.year) && i.year_source !== "unknown" && /** @type {number} */ (i.year) < oldest) return false;
+    if (f.onlyRecent && !releasedWithin(i, 365)) return false;
     return true;
   });
   /** @type {Record<string, (a: FeedItem, b: FeedItem) => number>} */
   const cmp = {
     score: (a, b) => scoreOf(b) - scoreOf(a) || b.score - a.score,
     raw: (a, b) => b.score - a.score,
-    date: (a, b) => String(b.release_date || "").localeCompare(String(a.release_date || "")) || b.score - a.score,
+    date: (a, b) => dateKey(b).localeCompare(dateKey(a)) || (a.rank || 1e9) - (b.rank || 1e9) || b.score - a.score,
     seen: (a, b) => String(b.first_seen || "").localeCompare(String(a.first_seen || "")) || b.score - a.score,
     artist: (a, b) => a.artist.localeCompare(b.artist),
   };
-  return list.sort(cmp[f.sort] || cmp.score);
+  return list.sort(cmp[f.sort] || cmp.date);
 }

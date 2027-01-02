@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import util
 from ..models import Item
 from ..profile import ranked_artists
-from ..util import Http, backfill_since, log, norm, parse_date, read_versioned, source_days, write_versioned
+from ..util import Http, backfill_since, iso_date, log, norm, parse_date, read_versioned, source_days, write_versioned
 from .musicbrainz import MB_SEARCH, SKIP_SECONDARY
 
 CACHE_VERSION = 1   # {"cursor": n}
@@ -81,6 +81,7 @@ def fetch(cfg: dict, profile: dict, http: Http) -> list[Item]:
                 release=rg.get("title"),
                 release_type=rg.get("primary-type"),
                 release_date=parse_date(rg.get("first-release-date")),
+                stated={"musicbrainz": when} if (when := iso_date(rg.get("first-release-date"))) else {},     # partial dates stay partial
                 tags=tags,
                 sources=["musicbrainz:artists"],
                 links={"musicbrainz": f"https://musicbrainz.org/release-group/{rgid}"},

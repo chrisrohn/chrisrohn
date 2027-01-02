@@ -3,12 +3,14 @@ export interface YouTubeMatch { videoId: string | null; thumbnail?: string | nul
   video?: string | null; videoKind?: string | null }   // the official video YouTube Music pairs with the audio track (the Video tab lists it once the song is kept)
 export interface FeedItem {
   id: string; artist: string; title: string; display?: string; display_title?: string; kind?: string;
-  release?: string | null; release_type?: string | null; release_date?: string | null; date_kind?: string;
+  release?: string | null; release_type?: string | null; release_date?: string | null;   // the official release date, as much of it as is known: "2026-12-18", "2026-12" or "2026"
+  date_source?: string | null; date_confidence?: string | null; date_doubt?: string;   // whose word it is, how sure, and what contradicts it
+  date_kind?: string;   // feeds built before 2027-01-02 only: "sighting" marked a date that was no release date
+  tier?: string | null; rank?: number | null;   // the share of the day it counts toward, and its place by relevance with the shares kept (discovery/recency.py)
   tags?: string[]; sources?: string[]; links?: Record<string, string | string[]>; artwork?: string | null; editorial?: boolean;
   year?: number | null; year_source?: string | null; year_confidence?: string | null; year_evidence?: string[]; original_year?: number | null;
   reissue_year?: number | null;   // a remaster / reissue / anniversary edition: the year of that reissue (year is the original's)
   youtube?: YouTubeMatch | null; score: number; reasons?: string[]; matched_artist?: string | null; match_kind?: string | null; affinity?: number | null; first_seen?: string | null;
-  backfill?: boolean;   // an older release the build pulled in because the current timeframe was thin
   carried?: string | null;   // an unrated card from an earlier day, back in today's list: the day it was first shown
   newcomer?: boolean;   // by an act the station has never played, in the day's newcomer share
   p?: number;           // the keep model's chance (0–1) that this card gets kept; absent when no model ranked the day
@@ -57,14 +59,15 @@ export interface Feed {
   picks?: Array<{ artist: string; title: string; videoId?: string | null; year?: string; thumbnail?: string | null; album?: string | null }>;
   learned?: LearnedSummary;
   model?: KeepModelReport | null;   // absent or null: the day is ranked by the hand-weighted score, as before
-  // the day's bar (discovery/build.py quality_day): vetted cards under `bar` chance of a keep wait, bar a few long shots
+  // the day's bar (discovery/recency.py): vetted cards under `bar` chance of a keep wait, bar a few long shots
   quality?: { enabled: boolean; bar?: number; keep_rate?: number; over_bar?: number; just_out?: number; thin_day?: number; long_shots?: number; held?: number; expected_keeps?: number | null };
   feed_health?: Record<string, { ok: boolean; entries: number; kept: number; error?: string | null }>;
-  recent_since?: number;        // the earliest year "new releases only" still counts as recent (the backfill window)
+  // the day's shares by official release date: each target and share counts everything newer too; kept false = too few new releases
+  recency?: { enabled: boolean; kept: boolean; short: boolean; undated: number; shares: Array<{ id: string; days: number | null; target: number; count: number; share: number }>;
+    available?: Record<string, number>; priority_since?: number; priority_count?: number };
   newcomers?: { shown: number; fitting: number; unfitting: number; share: number };   // acts new to the station in the day (discovery/newcomers.py)
   carried?: number; carryover_held?: number;   // unrated cards from earlier days back in today's list, and how many are remembered
-  current?: number; from_kept?: number;   // this year's releases in the day, and more songs from releases the curator kept
-  fresh_playable?: number; backfill?: number; backfill_candidates?: number;   // how much of the day came from the current timeframe, and what filled it
+  from_kept?: number;   // more songs from releases the curator kept
   rotation?: { enabled: boolean; waiting: number; acts: number; cooling: number; over_quota: number; per_artist: number; cooldown_days: number };   // songs waiting so other acts get a turn
   lastfm_user?: string; repo?: string; profile?: { built_at?: string; counts?: Record<string, number>; lastfm?: { ok: boolean; calls?: number; failed?: number; error?: string | null; since?: string | null; snapshot?: string | null } | null }; sources?: string[]; blogs?: string[]; items: FeedItem[];
 }
@@ -149,7 +152,7 @@ export interface Settings {
   background: boolean;   // keep playing when the screen goes off or another app comes in front (phones pause the embed by themselves; the player asks for it back)
   ghToken?: string | null;   // a fine-grained GitHub token (contents: write on the site repo) that lets the browser push data/ratings.json for the build to learn from
 }
-export interface Filters { q: string; sourcesOff: string[]; blogsOff: string[]; sort: string; onlyNew: boolean; onlyKnown: boolean; onlyRecent: boolean; shortlist: boolean; catYear: string; catSort: string; catSourcesOff: string[]; conWhen: string; conRadius: string; conSort: string }
+export interface Filters { v?: number; q: string; sourcesOff: string[]; blogsOff: string[]; sort: string; onlyNew: boolean; onlyKnown: boolean; onlyRecent: boolean; shortlist: boolean; catYear: string; catSort: string; catSourcesOff: string[]; conWhen: string; conRadius: string; conSort: string }
 export interface State {
   feed: Feed | null; rated: Record<string, Rated>; auth: Auth | null; playlists: Record<string, any>; settings: Settings;
   deckIndex: number; auditionTimer: any; auditionTick: any; auditionArmed: string | null;

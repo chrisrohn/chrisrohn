@@ -122,7 +122,7 @@ def score_items(items: list[Item], profile: dict, cfg: dict) -> list[Item]:
             reasons.append("editorial pick")
         if it.listen_count:
             s += w["listens"] * math.log10(it.listen_count + 1)
-        when = it.release_date or it.arrived
+        when = it.new_since()       # when it came out; the day a blog or a station had it makes nothing fresh
         if when:
             age = (today - when).days
             s += w["freshness"] * max(0.0, 1.0 - age / fresh_days)
