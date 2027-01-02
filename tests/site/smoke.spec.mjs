@@ -1127,6 +1127,11 @@ test("a Keep verifies the playlist, adds the track, Undo removes it — and the 
   // on sign-in the site reads this year's playlist so that Keep never files a second copy
   await expect.poll(() => calls.filter(c => c.method === "GET" && c.path === "/youtube/v3/playlistItems" && c.params.playlistId === feed.youtube.playlists[String(year)]).length).toBeGreaterThan(0);
   const card = page.locator(`.card[data-id="${target.id}"]`);
+  // the list is paged: early in January this year's first track can sit below the first 80 cards
+  await expect(async () => {
+    if (!(await card.count())) await page.locator("#more-sentinel").scrollIntoViewIfNeeded({ timeout: 1000 });
+    expect(await card.count()).toBe(1);
+  }).toPass({ timeout: 10_000 });
   await card.scrollIntoViewIfNeeded();
   await card.locator(".btn.up").click();
   await expect(page.locator(".toast")).toContainText(`${year} | Indie Discotheque`);

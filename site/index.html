@@ -304,7 +304,7 @@
   </article>
 </template>
 
-<dialog id="artist" class="artist-sheet">
+<dialog id="artist" class="artist-sheet" aria-labelledby="artist-name">
   <form method="dialog" class="settings-form">
     <h2 id="artist-name">Artist</h2>
     <div id="artist-body" class="artist-body"></div>
@@ -312,9 +312,9 @@
   </form>
 </dialog>
 
-<dialog id="blogs">
+<dialog id="blogs" aria-labelledby="blogs-title">
   <form method="dialog" class="settings-form">
-    <h2>Blogs, stations &amp; channels</h2>
+    <h2 id="blogs-title">Blogs, stations &amp; channels</h2>
     <p class="muted">Untick a feed to ignore it. Numbers are how many tracks it contributed to today's feed.</p>
     <div id="blogs-body" class="blog-list"></div>
     <div class="row">
@@ -326,9 +326,9 @@
   </form>
 </dialog>
 
-<dialog id="install-help">
+<dialog id="install-help" aria-labelledby="install-help-title">
   <form method="dialog" class="settings-form">
-    <h2>Install as an app</h2>
+    <h2 id="install-help-title">Install as an app</h2>
     <p class="muted">Full-screen from its own icon, opens offline with the last feed, and the lock screen or media keys drive play, pause and next while it plays.</p>
     <ol class="steps" id="install-steps"></ol>
     <div class="row">
@@ -339,9 +339,9 @@
   </form>
 </dialog>
 
-<dialog id="stats">
+<dialog id="stats" aria-labelledby="stats-title">
   <form method="dialog" class="settings-form">
-    <h2>Stats</h2>
+    <h2 id="stats-title">Stats</h2>
     <div id="stats-body" class="stats"></div>
     <div class="row"><span class="grow"></span><button class="btn primary" type="submit" value="ok">Done</button></div>
   </form>
@@ -400,9 +400,9 @@
   </form>
 </dialog>
 
-<dialog id="settings">
+<dialog id="settings" aria-labelledby="settings-title">
   <form method="dialog" class="settings-form">
-    <h2>Settings</h2>
+    <h2 id="settings-title">Settings</h2>
     <p class="muted">Signing in uses YouTube API Services; see the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms</a>. Anyone can listen here. <b>Sign in with Google</b> and the Keep / Skip buttons appear: <b>▲︎ Keep</b> adds the track to a year playlist in <em>your own</em> YouTube library right away (curator: <code>&lt;year&gt; | Indie Discotheque</code>; guests: <code>&lt;year&gt; Picks from chrisrohn.com</code>), with Undo for a few seconds. <b>▼︎ Skip</b> hides it for good. <b>≠ Wrong video</b> is for a card whose YouTube match plays something other than the title it shows: it hides the card without judging the song, costs nothing, and tells the daily build to look for another upload — the card is back the moment one is found. Your ratings are mirrored to a hidden app-data file in your own Google Drive, so every device you sign into stays in step. Nothing else is touched.</p>
     <p class="muted" id="s-playlists"></p>
     <p class="muted" id="s-quota"><span id="s-quota-text"></span> <button class="btn ghost small" type="button" id="s-apilog" title="Every YouTube Data API request this browser made, with what it was for">API activity</button></p>
